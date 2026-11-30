@@ -1590,6 +1590,79 @@ class TestGitignoreWarning(_BaseInstallTestWithArgv):
         self.assertNotIn("gitignore", output.lower())
 
 
+class TestIsLinkLikePredicate(_BaseInstallTest):
+    """_is_link_like applies the same rule as ccr.cli._is_link_like.
+
+    The predicate is duplicated because install.py ships standalone. Its
+    contract: a junction answers True, and a directory reparse point that is
+    not a junction (volume mount point, cloud-placeholder directory) still
+    answers True through the stat attribute fallback. A file reparse point
+    that is not a symlink (an online-only placeholder) answers False, since
+    reading it hydrates the file rather than following a link.
+    """
+
+    _ATTRS = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    _DIR = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
+    _REPARSE_DIR = _ATTRS | _DIR
+
+    def _fake_stat(self, attrs):
+        fake = MagicMock()
+        fake.st_file_attributes = attrs
+        return fake
+
+    def test_non_junction_reparse_point_is_link_like(self):
+        with patch.object(self.install.os.path, "islink",
+                          return_value=False), \
+                patch.object(self.install.os.path, "isjunction",
+                             return_value=False, create=True), \
+                patch.object(self.install.os, "lstat",
+                             return_value=self._fake_stat(self._REPARSE_DIR)):
+            self.assertTrue(
+                self.install._is_link_like("/some/cloud-placeholder")
+            )
+
+    def test_file_reparse_point_is_not_link_like(self):
+        # An online-only file placeholder carries the reparse attribute but
+        # is not a link; skipping it would silently omit it from a copy.
+        with patch.object(self.install.os.path, "islink",
+                          return_value=False), \
+                patch.object(self.install.os.path, "isjunction",
+                             return_value=False, create=True), \
+                patch.object(self.install.os, "lstat",
+                             return_value=self._fake_stat(self._ATTRS)):
+            self.assertFalse(
+                self.install._is_link_like("/some/online-only-file")
+            )
+
+    def test_junction_is_link_like(self):
+        with patch.object(self.install.os.path, "islink",
+                          return_value=False), \
+                patch.object(self.install.os.path, "isjunction",
+                             return_value=True, create=True):
+            self.assertTrue(self.install._is_link_like("/some/junction"))
+
+    def test_unanswerable_junction_falls_through_to_attribute(self):
+        # ccr falls through when isjunction raises; returning False here
+        # would let the installer follow a reparse point that ccr refuses.
+        with patch.object(self.install.os.path, "islink",
+                          return_value=False), \
+                patch.object(self.install.os.path, "isjunction",
+                             side_effect=OSError("unavailable"),
+                             create=True), \
+                patch.object(self.install.os, "lstat",
+                             return_value=self._fake_stat(self._REPARSE_DIR)):
+            self.assertTrue(self.install._is_link_like("/some/reparse"))
+
+    def test_plain_directory_is_not_link_like(self):
+        with patch.object(self.install.os.path, "islink",
+                          return_value=False), \
+                patch.object(self.install.os.path, "isjunction",
+                             return_value=False, create=True), \
+                patch.object(self.install.os, "lstat",
+                             return_value=self._fake_stat(0x10)):
+            self.assertFalse(self.install._is_link_like("/some/plain"))
+
+
 class TestValidateTargetPath(_BaseInstallTest):
     """Tests for _validate_target_path()."""
 

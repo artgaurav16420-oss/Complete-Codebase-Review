@@ -533,5 +533,27 @@ class TestLoadResult(unittest.TestCase):
                 providers.load_result(path, "security")
 
 
+class TestProvidersResultPathRemoved(unittest.TestCase):
+    """A result path is discovered by listing, never built from the id.
+
+    ``find_result`` matches the ``phase_`` prefix case-insensitively over the
+    directory entries, so a constructed ``phase_<id>.json`` would miss a
+    differently-cased file the scan found. Nothing built the name, which left
+    the constructor helpers dead; the module exports neither.
+    """
+
+    def test_module_exports_no_result_path_constructor(self):
+        self.assertFalse(hasattr(providers, "result_path"))
+        self.assertFalse(hasattr(providers, "result_name"))
+
+    def test_find_result_still_matches_a_differently_cased_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "PHASE_security.JSON"
+            path.write_text(
+                json.dumps({"findings": []}), encoding="utf-8"
+            )
+            self.assertEqual(providers.find_result(tmp, "security"), path)
+
+
 if __name__ == "__main__":
     unittest.main()

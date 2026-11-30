@@ -102,7 +102,7 @@ echo "[INFO] Running docs and compliance suite..."
 echo "[INFO] Running all unit tests under coverage..."
 if ! "$PYTHON" -c "import coverage" >/dev/null 2>&1; then
     echo "[ERROR] coverage is not installed: the 85% total and 80% per-file gates cannot run."
-    echo "[ERROR] Install it with: $PYTHON -m pip install 'coverage>=7.0,<8'"
+    echo "[ERROR] Install it with: $PYTHON -m pip install '.[test]'"
     FAIL=1
 else
     "$PYTHON" -m coverage run -m unittest discover -s tests -p "test_*.py" || FAIL=1

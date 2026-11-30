@@ -1,6 +1,7 @@
 """Tests for ccr.cli: subcommands, exit codes, and output."""
 
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from ccr import cli
+from ccr import pipeline
 
 ROOT = Path(__file__).resolve().parent.parent
 DUMMY = ROOT / "tests" / "dummy_repo"
@@ -701,6 +703,51 @@ class TestValidateResults(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("not valid JSON", output)
             self.assertIn("security.json", output)
+
+    def test_reports_what_the_shared_ingestion_returns(self):
+        # validate-results must ingest through pipeline.ingest_results, the
+        # stage synthesize owns: a second copy here is how the validator and
+        # the report drifted apart on the same cache.
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "security.json").write_text(json.dumps({
+                "findings": [
+                    {"finding": "[a.py:1] — flaw → failure",
+                     "severity": "LOW", "est_hours": 1},
+                ]
+            }), encoding="utf-8")
+            shared = (
+                [{"finding": "raw"}], [],
+                [{"finding": "raw", "agent": "security"}],
+                [{"finding": "raw", "agent": "security"}],
+            )
+            with mock.patch.object(
+                pipeline, "ingest_results", return_value=shared
+            ):
+                code, output = run_cli(["validate-results", "--in", tmp])
+            self.assertEqual(code, 0)
+            self.assertIn("security: 0 valid, 1 malformed", output)
+
+    def test_an_id_the_manifest_lacks_is_never_planned(self):
+        # The roster comes from resolve_agent, which raises on an unknown
+        # token, or from a scan filtered against the manifest's ids. An
+        # unknown result in the cache is therefore never validated, and the
+        # "unknown agent id" guard in the command had no way to fire.
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("not-an-agent", "security"):
+                (Path(tmp) / (name + ".json")).write_text(json.dumps({
+                    "findings": [
+                        {"finding": "[a.py:1] — flaw → failure",
+                         "severity": "LOW", "est_hours": 1},
+                    ]
+                }), encoding="utf-8")
+            code, output = run_cli(["validate-results", "--in", tmp])
+            self.assertEqual(code, 0)
+            self.assertIn("security: 1 valid, 0 malformed", output)
+            self.assertNotIn("not-an-agent", output)
+
+    def test_no_unreachable_unknown_agent_guard(self):
+        source = inspect.getsource(cli.cmd_validate_results)
+        self.assertNotIn("unknown agent id", source)
 
 
 class TestEvalExit(unittest.TestCase):

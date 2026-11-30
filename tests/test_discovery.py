@@ -2,6 +2,7 @@
 
 import copy
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -305,14 +306,28 @@ class TestActiveAgents(unittest.TestCase):
         order = [a["id"] for a in self.manifest["agents"]]
         self.assertEqual(active, [a for a in order if a in active])
 
-    def test_renamed_dimension_agent_fails_loudly(self):
+    def test_renamed_dimension_agent_keeps_its_dimension(self):
+        # ADR-005: the agent id is manifest-owned, so a rename must not strand
+        # the dimension its trigger names.
+        manifest = copy.deepcopy(self.manifest)
+        old_id = "test_health"
+        new_id = "test_health_v2"
+        for agent in manifest["agents"]:
+            if agent["id"] == old_id:
+                agent["id"] = new_id
+        active = discovery.active_agents(manifest, {"test_files": 1})
+        self.assertIn(new_id, active)
+        self.assertNotIn(old_id, active)
+
+    def test_removed_dimension_agent_fails_loudly(self):
+        # The dimension is still real, but no agent claims its fact any more.
         manifest = copy.deepcopy(self.manifest)
         manifest["agents"] = [
             a for a in manifest["agents"] if a["id"] != "test_health"
         ]
         with self.assertRaises(ValueError) as ctx:
             discovery.active_agents(manifest, {"test_files": 1})
-        self.assertIn("test_health", str(ctx.exception))
+        self.assertIn("test_files", str(ctx.exception))
 
     def test_override_tolerates_a_trailing_comma(self):
         manifest = manifest_mod.load()
@@ -328,12 +343,10 @@ class TestActiveAgents(unittest.TestCase):
         self.assertIn("no agent ids", str(ctx.exception))
 
     def test_unreadable_nested_directory_raises(self):
-        def fake_walk(path, onerror=None):
-            if onerror is not None:
-                onerror(OSError("denied"))
-            return iter(())
+        def fake_scandir(path):
+            raise OSError("denied")
 
-        with mock.patch.object(discovery.os, "walk", fake_walk):
+        with mock.patch.object(discovery.os, "scandir", fake_scandir):
             with self.assertRaises(ValueError) as ctx:
                 discovery.discover(str(DUMMY))
         self.assertIn("cannot scan target directory", str(ctx.exception))
@@ -355,10 +368,13 @@ class TestActiveAgents(unittest.TestCase):
             (outside / "ci.yml").write_text("name: x\n", encoding="utf-8")
             (root / ".github").mkdir()
             link = root / ".github" / "workflows"
+            # A junction stands in for a symlink where Windows lacks the
+            # privilege; _is_reparse_dir reads the reparse attribute, which
+            # a junction carries too.
             try:
-                link.symlink_to(outside, target_is_directory=True)
-            except (OSError, NotImplementedError):
-                self.skipTest("symlink creation needs privilege here")
+                create_directory_link(link, outside)
+            except OSError as exc:
+                self.skipTest("directory links unavailable: " + str(exc))
             facts = discovery.discover(str(root))
             self.assertEqual(facts["ci"], [])
 
@@ -372,9 +388,9 @@ class TestActiveAgents(unittest.TestCase):
                 "name: x\n", encoding="utf-8"
             )
             try:
-                (root / ".github").symlink_to(outside, target_is_directory=True)
-            except (OSError, NotImplementedError):
-                self.skipTest("symlink creation needs privilege here")
+                create_directory_link(root / ".github", outside)
+            except OSError as exc:
+                self.skipTest("directory links unavailable: " + str(exc))
             facts = discovery.discover(str(root))
             self.assertEqual(facts["ci"], [])
 
@@ -392,6 +408,9 @@ class TestActiveAgents(unittest.TestCase):
             self.assertEqual(facts["ci"], [])
 
     def test_symlinked_ci_file_is_not_followed(self):
+        # Platform-specific: needs a symlink whose target is a file, which a
+        # Windows junction cannot express, so this still skips on a
+        # non-elevated Windows host.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "app.py").write_text("print(1)\n", encoding="utf-8")
@@ -407,6 +426,9 @@ class TestActiveAgents(unittest.TestCase):
             self.assertEqual(facts["ci"], [])
 
     def test_symlinked_workflow_file_is_not_counted(self):
+        # Platform-specific: a file symlink is required and a Windows
+        # junction can only target a directory, so this skips on a
+        # non-elevated Windows host.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "app.py").write_text("print(1)\n", encoding="utf-8")
@@ -506,6 +528,39 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(seen[0][0], 3)
 
 
+class TestReparseStats(unittest.TestCase):
+    """A file reparse point is a cloud placeholder, not a link.
+
+    The database and CI marker scans consult this predicate for files too,
+    so a file placeholder must not hide its marker from discovery.
+    """
+
+    _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    _DIRECTORY = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
+
+    def _info(self, attrs):
+        fake = mock.Mock()
+        fake.st_file_attributes = attrs
+        return fake
+
+    def test_directory_reparse_point_is_link_like(self):
+        self.assertTrue(
+            discovery._is_reparse_stats(
+                self._info(self._REPARSE | self._DIRECTORY)
+            )
+        )
+
+    def test_file_reparse_point_is_not_link_like(self):
+        self.assertFalse(
+            discovery._is_reparse_stats(self._info(self._REPARSE))
+        )
+
+    def test_plain_directory_is_not_link_like(self):
+        self.assertFalse(
+            discovery._is_reparse_stats(self._info(self._DIRECTORY))
+        )
+
+
 class TestProcessFile(unittest.TestCase):
     def test_updates_state(self):
         import tempfile, os
@@ -546,6 +601,14 @@ class TestTestFileDetection(unittest.TestCase):
     def test_documentation_about_a_harness_is_not_a_test(self):
         self.assertFalse(discovery._is_test_file(("docs",), "load-harness.md"))
         self.assertFalse(discovery._is_test_file(("docs",), "harness.txt"))
+
+    def test_detection_builds_no_path_objects(self):
+        # Detection runs once per file in the walk; two Path objects per file
+        # were most of its cost on a large tree.
+        with mock.patch.object(discovery, "Path") as path_cls:
+            self.assertTrue(discovery._is_test_file(("src",), "module.test.ts"))
+            self.assertFalse(discovery._is_test_file(("src",), "contest.js"))
+            path_cls.assert_not_called()
 
     def test_discover_counts_a_harness_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -630,6 +693,30 @@ class TestScanTree(unittest.TestCase):
             truncated = discovery._scan_tree(root, 0, state)
             self.assertFalse(truncated)
             self.assertEqual(state["files"], 3)
+
+    def test_walk_does_not_fall_back_to_os_walk(self):
+        # os.walk classifies every entry with a stat and the walk then stats
+        # each file again; the scandir walk takes both from the directory
+        # listing, so a large tree is not paid for twice.
+        import tempfile
+        from pathlib import Path
+
+        def forbidden_walk(*args, **kwargs):
+            raise AssertionError("_scan_tree used os.walk")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "sub").mkdir()
+            (root / "sub" / "a.py").write_text("x = 1\n", encoding="utf-8")
+            state = {
+                "files": 0, "total_bytes": 0, "languages": {},
+                "top_dirs": {}, "dependency_manifests": [], "containers": [],
+                "entry_points": [], "ui_files": 0, "test_files": 0,
+            }
+            with mock.patch.object(discovery.os, "walk", forbidden_walk):
+                truncated = discovery._scan_tree(root, 0, state)
+        self.assertFalse(truncated)
+        self.assertEqual(state["files"], 1)
 
 
 if __name__ == "__main__":

@@ -96,7 +96,13 @@ def cmd_plan(args):
 
 
 def _is_link_like(path):
-    """Return True for symlinks and, on Windows, junction/reparse points."""
+    """Return True for symlinks and, on Windows, directory reparse points.
+
+    A junction, a volume mount point and a cloud-placeholder folder are links.
+    A file reparse point that is not a symlink (an online-only placeholder) is
+    not: its bytes hydrate on read, so it is safe to open and copy. This
+    mirrors install.py:_is_link_like; the two copies must stay in step.
+    """
     try:
         if Path(path).is_symlink():
             return True
@@ -113,8 +119,12 @@ def _is_link_like(path):
         attrs = getattr(os.lstat(str(path)), "st_file_attributes", 0)
     except OSError:
         return False
-    flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return bool(flag and attrs & flag)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    directory = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0)
+    return bool(
+        reparse and directory
+        and attrs & reparse and attrs & directory
+    )
 
 
 def _stale_results(root, agent_ids):
@@ -801,7 +811,7 @@ def cmd_synthesize(args):
 def cmd_validate_results(args):
     """Check agent result files without synthesizing a report."""
     data = _manifest()
-    agents = {agent["id"]: agent for agent in data["agents"]}
+    agent_ids = {agent["id"] for agent in data["agents"]}
     if args.agents:
         try:
             planned = list(dict.fromkeys(
@@ -813,7 +823,7 @@ def cmd_validate_results(args):
             return 2
     else:
         planned = _planned_from_cache(
-            args.cache, valid_ids=set(agents)
+            args.cache, valid_ids=agent_ids
         )
     if not planned:
         print("[ERROR] no agent results found in " + args.cache)
@@ -828,40 +838,31 @@ def cmd_validate_results(args):
     if not results:
         print("[ERROR] no agent results found in " + args.cache)
         return 2
-    rows = []
-    total_malformed = 0
-    total_raw = 0
-    kept_all = []
-    for agent_id in planned:
-        result = results.get(agent_id)
-        if result is None:
-            continue
-        if agent_id not in agents:
-            print("[ERROR] unknown agent id: " + agent_id)
-            return 2
-        domain = agents[agent_id]["report"]
-        raw = []
-        for item in result.get("findings", []):
-            copy = dict(item)
-            copy["domain"] = domain
-            copy["agent"] = agent_id
-            raw.append(copy)
-        kept, rejected = findings_mod.review_findings(
-            raw, floors=data.get("tech_debt_floors")
-        )
-        malformed = findings_mod.malformed_rejections(rejected)
-        kept_all.extend(kept)
-        total_raw += len(raw)
-        total_malformed += len(malformed)
-        rows.append({
+    # Planned ids are manifest ids: resolve_agent raises on an unknown token
+    # and the cache scan filters against the manifest, so ingestion cannot
+    # meet an id the manifest lacks. Sharing synthesize's ingestion is what
+    # makes the validator accept the same cache the report is built from.
+    completed = [agent_id for agent_id in planned if agent_id in results]
+    raw, kept, _rejected, malformed = pipeline.ingest_results(
+        data, results, completed
+    )
+    per_agent_malformed = {}
+    for item in malformed:
+        agent_id = item.get("agent")
+        per_agent_malformed[agent_id] = per_agent_malformed.get(agent_id, 0) + 1
+    rows = [
+        {
             "agent": agent_id,
             "valid": 0,
-            "malformed": len(malformed),
-        })
+            "malformed": per_agent_malformed.get(agent_id, 0),
+        }
+        for agent_id in completed
+    ]
     by_agent = {row["agent"]: row for row in rows}
-    for item in findings_mod.dedup(kept_all):
+    for item in findings_mod.dedup(kept):
         by_agent[item["agent"]]["valid"] += 1
     total_valid = sum(row["valid"] for row in rows)
+    total_malformed = len(malformed)
     if args.json:
         print(json.dumps({
             "agents": rows,
@@ -873,7 +874,7 @@ def cmd_validate_results(args):
             print(f"[VALIDATE] {row['agent']}: {row['valid']} valid, "
                   f"{row['malformed']} malformed")
         print(f"[VALIDATE] {total_valid} valid, {total_malformed} malformed")
-    if pipeline.malformed_exceeded(total_raw, total_malformed):
+    if pipeline.malformed_exceeded(len(raw), total_malformed):
         return 1
     return 0
 

@@ -18,6 +18,7 @@ from ccr.fileio import (  # noqa: E402
     _windows_final_path,
     write_text,
 )
+from tests import create_directory_link  # noqa: E402
 
 
 class TestFileioWriteText(unittest.TestCase):
@@ -65,6 +66,9 @@ class TestFileioWriteText(unittest.TestCase):
         )
 
     def test_symlinked_root_is_refused(self):
+        # Platform-specific: the root guard reads os.path.islink, which a
+        # Windows junction is deliberately not, so a directory link cannot
+        # stand in for the symlink this test needs.
         real = self.dir / "real"
         real.mkdir()
         link = self.dir / "linkroot"
@@ -76,15 +80,18 @@ class TestFileioWriteText(unittest.TestCase):
             write_text(link / "note.txt", "x", root=link)
 
     def test_symlinked_subdir_cannot_escape_root(self):
+        # A junction stands in for a symlink where Windows lacks the
+        # privilege; both resolve through realpath, which is what the guard
+        # reads.
         outside = self.dir / "outside"
         outside.mkdir()
         root = self.dir / "root"
         root.mkdir()
         link = root / "sub"
         try:
-            os.symlink(outside, link, target_is_directory=True)
-        except (OSError, NotImplementedError) as exc:
-            self.skipTest("symlink creation unavailable: " + str(exc))
+            create_directory_link(link, outside)
+        except OSError as exc:
+            self.skipTest("directory links unavailable: " + str(exc))
         with self.assertRaises(OSError):
             write_text(link / "note.txt", "x", root=root)
         self.assertEqual(list(outside.iterdir()), [])

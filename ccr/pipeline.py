@@ -65,6 +65,37 @@ def _collect_raw(manifest, results, planned):
     return raw
 
 
+def ingest_results(manifest, results, planned):
+    """Return the normalised findings the planned agents produced.
+
+    The one ingestion stage shared by synthesize and validate-results: the
+    two must accept the same cache, or the validator passes a report the
+    synthesizer then blocks.
+
+    Args:
+        manifest: Pipeline manifest.
+        results: agent id -> result dict.
+        planned: Planned agent ids (sets iteration order).
+
+    Returns:
+        tuple: ``(raw, kept, rejected, malformed)``. ``raw`` is every finding
+        flattened and annotated with its domain and agent, ``kept`` is what
+        survived the mechanical DA checks, ``rejected`` is the rest, and
+        ``malformed`` is the subset of ``raw`` rejected for an empty text or
+        for a text without the canonical ``[file:line] — flaw → failure``
+        shape (a missing anchor or a missing arrow).
+
+    Raises:
+        ValueError: When ``planned`` names an agent the manifest lacks.
+    """
+    raw = _collect_raw(manifest, results, planned)
+    kept, rejected = findings_mod.review_findings(
+        raw, floors=manifest.get("tech_debt_floors")
+    )
+    malformed = findings_mod.malformed_rejections(rejected)
+    return raw, kept, rejected, malformed
+
+
 def _codebase_size(facts):
     """Map discovery facts to the report's codebase-size block."""
     return {
@@ -138,16 +169,13 @@ def synthesize(manifest, results, planned, completed=None, target="",
     Returns:
         dict: Report model.
     """
-    # Agent identity and calibration are process-wide in the findings engine,
-    # and another load would have overwritten them. Re-apply this manifest so
-    # the report depends on it, not on the one loaded last.
+    # Agent identity and calibration live on the calling thread in the
+    # findings engine, and another load on this thread would have overwritten
+    # them. Re-apply this manifest so the report depends on it, not on the one
+    # loaded last.
     manifest_mod.apply_settings(manifest)
     completed = list(completed if completed is not None else results.keys())
-    raw = _collect_raw(manifest, results, planned)
-    kept, rejected = findings_mod.review_findings(
-        raw, floors=manifest.get("tech_debt_floors")
-    )
-    malformed = findings_mod.malformed_rejections(rejected)
+    raw, kept, rejected, malformed = ingest_results(manifest, results, planned)
     if malformed_exceeded(len(raw), len(malformed)):
         raise ValueError(
             "agent results malformed: {}/{} findings are empty or have no "
