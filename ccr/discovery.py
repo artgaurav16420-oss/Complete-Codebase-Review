@@ -180,14 +180,24 @@ def _process_file(full, rel_root, name, size, state):
 
 
 def _is_reparse_stats(info):
-    """Return True when stat attributes mark a reparse point (junction)."""
+    """Return True when stat attributes mark a directory reparse point.
+
+    A file reparse point that is not a symlink is an online-only cloud
+    placeholder: its bytes hydrate when it is read, so it is an ordinary file
+    here. Treating it as a link would hide dependency, database and CI
+    markers that happen to be stored online-only.
+    """
     attrs = getattr(info, "st_file_attributes", 0)
-    flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return bool(flag and attrs & flag)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    directory = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0)
+    return bool(
+        reparse and directory
+        and attrs & reparse and attrs & directory
+    )
 
 
 def _is_reparse_entry(entry):
-    """Return True for a symlinked or junction DirEntry (loop risk)."""
+    """Return True for a symlinked or junction directory DirEntry (loop risk)."""
     try:
         if entry.is_symlink():
             return True

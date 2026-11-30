@@ -2,6 +2,7 @@
 
 import copy
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -525,6 +526,39 @@ class TestPlan(unittest.TestCase):
             plan = discovery.plan(self.manifest, DUMMY, max_files=3)
         self.assertTrue(plan["facts"]["truncated"])
         self.assertEqual(seen[0][0], 3)
+
+
+class TestReparseStats(unittest.TestCase):
+    """A file reparse point is a cloud placeholder, not a link.
+
+    The database and CI marker scans consult this predicate for files too,
+    so a file placeholder must not hide its marker from discovery.
+    """
+
+    _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    _DIRECTORY = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
+
+    def _info(self, attrs):
+        fake = mock.Mock()
+        fake.st_file_attributes = attrs
+        return fake
+
+    def test_directory_reparse_point_is_link_like(self):
+        self.assertTrue(
+            discovery._is_reparse_stats(
+                self._info(self._REPARSE | self._DIRECTORY)
+            )
+        )
+
+    def test_file_reparse_point_is_not_link_like(self):
+        self.assertFalse(
+            discovery._is_reparse_stats(self._info(self._REPARSE))
+        )
+
+    def test_plain_directory_is_not_link_like(self):
+        self.assertFalse(
+            discovery._is_reparse_stats(self._info(self._DIRECTORY))
+        )
 
 
 class TestProcessFile(unittest.TestCase):

@@ -30,7 +30,7 @@ You can configure the execution behavior by exporting these environment variable
 ## ⚡ Quick Mode
 
 To run a rapid, surface-level assessment, use Quick Mode by exporting `CODE_REVIEW_EFFORT=min`. In Quick Mode:
-*   Timeouts drop to the manifest's `quick_timeout_sec` (120 seconds); `CODE_REVIEW_TIMEOUT_SEC` is ignored in Quick Mode.
+*   Timeouts drop to the manifest's `quick_timeout_sec` (120 seconds) in `ccr plan`'s facts; the prompt pipeline still waits `CODE_REVIEW_TIMEOUT_SEC` per agent, so export `CODE_REVIEW_TIMEOUT_SEC=120` for the same wall time.
 *   The review focuses on the core 3 specialist agents.
 *   The target codebase is aggressively sampled (~10% limit).
 
