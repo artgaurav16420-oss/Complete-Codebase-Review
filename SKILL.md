@@ -1043,7 +1043,7 @@ object in addition to (or instead of) the markdown report:
   "report": {
     "title": "Codebase Health Report",
     "overall_health": "GREEN|YELLOW|RED",
-    "codebase_size": {"loc": 47320, "files": 312, "modules": 8},
+    "codebase_size": {"files": 312, "languages": 7, "modules": 8, "truncated": false},
     "critical_issues": 3,
     "tech_debt_hours": 200,
     "priority_areas": ["Architecture", "Security", "Code Quality"]
@@ -1102,10 +1102,10 @@ All domain keys in `per_domain_scores` use canonical domain IDs from
 the Phase 2 table. The `severity` field in findings accepts one of
 `CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, or `INFO`. The `da_verdict` field
 accepts one of `CONFIRMED`, `PLAUSIBLE`, `QUESTIONABLE`, `REJECTED`, or
-`DA-ESCALATION`. The `codebase_size` object is omitted if discovery
-was unable to compute LOC/file/module counts. The `baseline.trend_vs_previous`
-field reports the trend comparison if a previous baseline exists, or
-`"none"` for first-run baselines.
+`DA-ESCALATION`. The `codebase_size` object is always emitted; its counts
+are `0` and `truncated` is `false` when discovery computed nothing. The
+`baseline.trend_vs_previous` field reports the trend comparison if a
+previous baseline exists, or `"none"` for first-run baselines.
 
 When `CODE_REVIEW_FORMAT=both`, print the markdown report to stdout
 first, then print `---CCR_JSON_START---` on its own line, followed by

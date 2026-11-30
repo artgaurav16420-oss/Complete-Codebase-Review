@@ -30,7 +30,7 @@ You can configure the execution behavior by exporting these environment variable
 ## ⚡ Quick Mode
 
 To run a rapid, surface-level assessment, use Quick Mode by exporting `CODE_REVIEW_EFFORT=min`. In Quick Mode:
-*   Timeouts are reduced to 120 seconds (`CODE_REVIEW_TIMEOUT_SEC=120`).
+*   Timeouts drop to the manifest's `quick_timeout_sec` (120 seconds); `CODE_REVIEW_TIMEOUT_SEC` is ignored in Quick Mode.
 *   The review focuses on the core 3 specialist agents.
 *   The target codebase is aggressively sampled (~10% limit).
 
@@ -86,7 +86,8 @@ Flags are scoped per command, not global. `plan` and `record` accept
 `--effort max|min`, `--agents a,b`, and `--max-files N`; `plan` also accepts
 `--json`. `record` also accepts `--skill-dir DIR`, the absolute installed skill
 directory substituted into every prompt; without it the prompts keep the literal
-`<SKILL_DIR>` placeholder. `synthesize` accepts `--agents` and
+`<SKILL_DIR>` placeholder. `synthesize` accepts `--agents`, `--baseline FILE`
+(a previous baseline JSON object for the tech-debt trend line) and
 `--format markdown|json|both` (default `markdown`) but not `--max-files`; its
 `--effort` defaults to the value recorded in `ccr-state.json`.
 `validate-results` accepts `--agents` and `--json`. `eval` accepts `--json`,

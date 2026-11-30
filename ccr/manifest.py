@@ -27,13 +27,15 @@ INVALID_ID_CHARS = '<>:"/\\|?*'
 
 
 def apply_settings(data):
-    """Point the engine's process-wide settings at one manifest.
+    """Point the engine's thread-local settings at one manifest.
 
-    The findings engine keeps agent identity and calibration at module level
-    so direct callers work without a manifest. ``load`` applies them for the
-    manifest it just read, which means a second load overwrites the first.
-    ``pipeline.synthesize`` re-applies the manifest it was handed, so a report
-    depends on that manifest and not on whichever one was loaded last.
+    The findings engine keeps agent identity and calibration on the calling
+    thread, and module-level reads report that thread's value, so direct
+    callers work without a manifest. ``load`` applies them for the manifest it
+    just read, which means a second load on the same thread overwrites the
+    first. ``pipeline.synthesize`` re-applies the manifest it was handed, so a
+    report depends on that manifest and not on whichever one this thread
+    loaded last.
     """
     # ADR-005: agent identity lives in the manifest, not in a literal here.
     findings_mod.set_security_agent_id(data.get("security_agent_id"))

@@ -319,7 +319,7 @@ The review runs in five phases:
 ### Phase 1: Discovery
 Maps the codebase: languages, frameworks, build systems, directory structure, entry points, git history. Runs an environment check to verify tool availability. Identifies which of the 14 health dimensions apply to this project.
 
-**Phase 2: Parallel Analysis**
+### Phase 2: Parallel Analysis
 Spawns up to 14 specialist agents simultaneously. Each agent loads a domain-specific skill, runs methodology-driven analysis, quantifies findings, and web-verifies claims. Agents time out independently — partial results are preserved.
 
 ### Phase 3: Synthesis → DA → Roadmap
@@ -366,7 +366,7 @@ Yes. Set `CODE_REVIEW_AGENTS=security,architecture,code-quality` to run only tho
 
 <details>
 <summary><b>What if an agent fails or times out?</b></summary>
-Agents retry once on transient errors. If they exceed the timeout, the review proceeds with partial results and notes the gap. If fewer than 75% of agents complete, the review halts (insufficient coverage).
+Agents retry once on transient errors. If they exceed the timeout, the review proceeds with partial results and notes the gap. If fewer than 75% of planned agents complete in a full run (66% in Quick Mode), the review halts (insufficient coverage).
 </details>
 
 <details>
@@ -376,7 +376,7 @@ Yes. Cross-platform commands handle any directory structure. Use `CODE_REVIEW_MA
 
 <details>
 <summary><b>Can I integrate this into CI/CD?</b></summary>
-Yes, but gate on the report rather than on the exit code. `ccr synthesize` exits 0 once it has written a report, regardless of finding severity, so a clean exit does not mean a clean codebase. Gate CI on the JSON report (`--format json`, then check `overall_health` or `critical_issues`) or on `ccr eval --json`, which exits 1 when expected tags are missing. Run in Quick Mode (`CODE_REVIEW_EFFORT=min`) for fast checks; see the [CI workflow](.github/workflows/ci.yml) for a reference.
+Yes, but gate on the report rather than on the exit code. `ccr synthesize` exits 0 once it has written a report, regardless of finding severity, so a clean exit does not mean a clean codebase. Gate CI on the JSON report (`--format json`; the health fields sit under the `report` key, so check `.report.overall_health` or `.report.critical_issues` with `jq`) or on `ccr eval --json`, which exits 1 when expected tags are missing. Run in Quick Mode (`CODE_REVIEW_EFFORT=min`) for fast checks; see the [CI workflow](.github/workflows/ci.yml) for a reference.
 </details>
 
 ---
@@ -419,7 +419,7 @@ This project follows the [Contributor Covenant](https://www.contributor-covenant
 |-------|---------|----------|
 | Python compliance | `python tests/compliance_test.py` | SKILL.md contract checks |
 | Review skill compliance | `python tests/review_compliance_test.py` | `skills/review/SKILL.md` contract checks |
-| Python unit suite | `python -m unittest discover -s tests -p "test_*.py"` | Runs in under a second |
+| Python unit suite | `python -m unittest discover -s tests -p "test_*.py"` | Seconds on Windows (6.3s measured for 865 tests) |
 | Install tests | `python tests/test_install.py` | Installer: target paths, copy, checksums |
 | Uninstall tests | `python tests/test_uninstall.py` | `--uninstall` removal, dry-run, Windows junctions |
 | Pipeline core | `python tests/test_pipeline_core.py` | Gates, synthesis, rendering |
@@ -433,7 +433,7 @@ This project follows the [Contributor Covenant](https://www.contributor-covenant
 drift, `ccr eval`, both compliance suites, and the unit suite under coverage.
 The coverage gate is mandatory: when the `coverage` package is missing,
 `./test.sh` fails and prints the install line
-`python -m pip install 'coverage>=7.0,<8'`.
+`python -m pip install '.[test]'`.
 
 ---
 

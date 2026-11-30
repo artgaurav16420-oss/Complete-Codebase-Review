@@ -109,6 +109,7 @@
       "report": "Test Health",
       "coverage": "Coverage % by module, test quality (assertions vs snapshots), CI flakiness",
       "skill": "`python-testing`",
+      "trigger": "test_files",
       "checks": [
         "Flag live-network tests and fixed ports; they make CI non-deterministic.",
         "Check that coverage thresholds exist and are enforced."
@@ -120,6 +121,7 @@
       "report": "Dependencies",
       "coverage": "Outdated major/minor/patch, license compliance, supply chain risk",
       "skill": "*(general)*",
+      "trigger": "dependency_manifests",
       "checks": [
         "Check lockfile and update policy for security-patch lag."
       ]
@@ -137,6 +139,7 @@
       "report": "Build & CI",
       "coverage": "Build time trends, cache effectiveness, CI reliability, config drift",
       "skill": "`deployment-patterns`",
+      "trigger": "ci",
       "checks": [
         "Compare every CI matrix entry against the runtime the tooling requires (e.g. mocha 11 needs Node >=18).",
         "Confirm release and publish jobs depend on every test job."
@@ -148,6 +151,7 @@
       "report": "Performance",
       "coverage": "N+1 queries, O(n^2) patterns, memory allocation hotspots, bundle size",
       "skill": "`benchmark`",
+      "trigger": "performance",
       "checks": [
         "Any performance claim needs a measured or structurally derivable cost."
       ]
@@ -157,21 +161,24 @@
       "name": "Database & Schema",
       "report": "Database",
       "coverage": "Schema design, index health, migration history, raw SQL patterns",
-      "skill": "`postgres-patterns`"
+      "skill": "`postgres-patterns`",
+      "trigger": "database"
     },
     {
       "id": "ui_ux",
       "name": "UI/UX Auditor",
       "report": "UI/UX",
       "coverage": "Visual consistency, accessibility (WCAG 2.2), responsive design, component reuse, UX patterns, form/input ergonomics",
-      "skill": "`ui-ux-pro-max`, `accessibility`"
+      "skill": "`ui-ux-pro-max`, `accessibility`",
+      "trigger": "ui_files"
     },
     {
       "id": "devops",
       "name": "DevOps & Infra",
       "report": "DevOps",
       "coverage": "Dockerfile quality, infra-as-code, secret management, deployment safety",
-      "skill": "`deployment-patterns`, `docker-patterns`"
+      "skill": "`deployment-patterns`, `docker-patterns`",
+      "trigger": "containers"
     },
     {
       "id": "standards",

@@ -111,19 +111,9 @@ def prompt_name(agent_id):
     return PHASE_PREFIX + agent_id + PROMPT_SUFFIX
 
 
-def result_name(agent_id):
-    """Return the canonical file name of an agent result."""
-    return PHASE_PREFIX + agent_id + RESULT_SUFFIX
-
-
 def prompt_path(out_dir, agent_id):
     """Return the path of an agent prompt file."""
     return Path(out_dir) / prompt_name(agent_id)
-
-
-def result_path(out_dir, agent_id):
-    """Return the path of an agent result file."""
-    return Path(out_dir) / result_name(agent_id)
 
 
 def is_canonical_name(filename):

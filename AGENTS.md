@@ -15,7 +15,7 @@ script. `ccr` exits 2 on usage/manifest errors, 1 on gate or eval failures.
 
 | Command | Purpose |
 |---------|---------|
-| `python -m unittest discover -s tests -p "test_*.py"` | Full suite (prints its own count, <2s). Run after **any** change. |
+| `python -m unittest discover -s tests -p "test_*.py"` | Full suite (prints its own count; seconds on Windows, 6.3s measured). Run after **any** change. |
 | `python tests/compliance_test.py` | SKILL.md contract only |
 | `python tests/review_compliance_test.py` | `skills/review/SKILL.md` contract only |
 | `python -m ccr eval` | Score fixtures; defaults to the synthetic dummy_repo set. Organizer benchmark: `--fixtures tests/fixtures/organizer/agents --expected tests/fixtures/organizer/expected.json` |

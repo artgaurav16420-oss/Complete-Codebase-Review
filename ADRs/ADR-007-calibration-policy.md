@@ -67,8 +67,9 @@ that pins the behaviour, and amend this ADR with the reason.
 - Tuning no longer requires an engine edit, and the generated documentation
   tables and `tools/generate.py --check` see the same values the engine runs
   with.
-- `ccr.findings` gains module state, like `SECURITY_AGENT_ID`. It is set by
-  `manifest.load()`, which `ccr` runs at import, so tests that need a different
-  value must restore it when they finish rather than assume the default.
+- `ccr.findings` gains thread-local settings, like `SECURITY_AGENT_ID`. They
+  are set by `manifest.load()`, which `ccr` runs at import. Each thread keeps
+  its own copy: a test that changes them restores them when it finishes, and a
+  worker thread starts from the engine defaults.
 - The values remain plain numbers, not configurable per run: a per-run knob
   would let two reports quote different tech debt for the same codebase.

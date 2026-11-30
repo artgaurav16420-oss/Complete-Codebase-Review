@@ -1,6 +1,6 @@
 """Python 3.9 compatibility guards.
 
-CI runs 3.9-3.13. A 3.10-only API slipped through once
+CI runs 3.9-3.15. A 3.10-only API slipped through once
 (`Path.write_text(newline=...)`), so the production tree is scanned.
 """
 
@@ -68,24 +68,10 @@ class TestNo310Apis(unittest.TestCase):
 
 
 COVERAGE_PIN = re.compile(r"coverage==")
-
-
-def workflow_job(text, name):
-    """Return the text of one top-level job in a workflow file.
-
-    Job keys sit at two-space indent under ``jobs:``; every key inside a job
-    is deeper, so the next two-space key ends the block.
-    """
-    lines = text.splitlines(True)
-    start = lines.index("  " + name + ":\n")
-    end = len(lines)
-    for index in range(start + 1, len(lines)):
-        line = lines[index]
-        if line.startswith("  ") and not line.startswith("   "):
-            if line.rstrip().endswith(":"):
-                end = index
-                break
-    return "".join(lines[start:end])
+TEST_EXTRA = re.compile(r"^test = \[(.*?)^\]", re.DOTALL | re.MULTILINE)
+PACKAGE_PIN = re.compile(
+    r"[A-Za-z0-9_.-]+\s*(?:===|==|~=|>=|<=|!=|>|<)\s*[0-9]"
+)
 
 
 STEP_NAME = re.compile(r"^\s+- name: (.+)$")
@@ -126,23 +112,59 @@ class TestReleaseWorkflowSteps(unittest.TestCase):
                 self.assertEqual(dupes, [])
 
 
-class TestReleaseCoveragePin(unittest.TestCase):
-    """The release matrix runs 3.9, so an exact coverage pin must be split.
+class TestCoveragePinScoping(unittest.TestCase):
+    """coverage is pinned once, in pyproject.toml, and scoped by interpreter.
 
-    coverage 7.14 and later require Python 3.10; an unscoped pin fails to
-    install on the 3.9 leg and blocks every tag release before any test runs.
+    Both workflows install the `test` extra, and the matrix runs 3.9; coverage
+    7.14 and later require Python 3.10, so an unscoped pin fails to install on
+    the 3.9 leg and blocks the run before any test executes.
     """
 
-    def test_matrix_coverage_pin_is_scoped_to_an_interpreter(self):
-        text = (ROOT / ".github" / "workflows" / "release.yml").read_text(
-            encoding="utf-8"
-        )
-        job = workflow_job(text, "matrix-test")
-        pins = [line for line in job.splitlines() if COVERAGE_PIN.search(line)]
+    def test_test_extra_coverage_pins_are_scoped_to_an_interpreter(self):
+        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        match = TEST_EXTRA.search(text)
+        self.assertIsNotNone(match, "no `test = [...]` extra in pyproject.toml")
+        pins = [
+            line for line in match.group(1).splitlines()
+            if COVERAGE_PIN.search(line) and not line.strip().startswith("#")
+        ]
         self.assertTrue(pins)
         for line in pins:
             with self.subTest(line=line.strip()):
                 self.assertIn("python_version", line)
+
+
+class TestThirdPartyPinsLiveInPyproject(unittest.TestCase):
+    """A version string inside a workflow is invisible to Dependabot.
+
+    The pip ecosystem only parses manifests (pyproject.toml and requirements
+    files), so the workflows install the extras by name and every package pin
+    lives in pyproject.toml, where Dependabot can see and bump it.
+    """
+
+    def test_no_workflow_pins_a_package_version(self):
+        workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+        self.assertTrue(workflows)
+        for path in workflows:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            for number, line in enumerate(lines, 1):
+                if line.lstrip().startswith("#"):
+                    continue
+                with self.subTest(file=path.name, line=number, text=line.strip()):
+                    self.assertIsNone(
+                        PACKAGE_PIN.search(line),
+                        "move the pin to pyproject.toml and install the extra",
+                    )
+
+    def test_guard_matches_range_pins_too(self):
+        # The line this guard replaced was a range pin: a range is still a
+        # version string Dependabot cannot see inside a workflow.
+        self.assertIsNotNone(
+            PACKAGE_PIN.search("python -m pip install 'coverage>=7.0,<8'")
+        )
+        self.assertIsNotNone(PACKAGE_PIN.search("coverage~=7"))
+        # An expression comparing a matrix value is not a package pin.
+        self.assertIsNone(PACKAGE_PIN.search("if: runner.os == 'Windows'"))
 
 
 if __name__ == "__main__":

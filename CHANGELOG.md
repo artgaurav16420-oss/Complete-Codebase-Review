@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Third-party pins live in the manifest**: CI and release install the
+  `test`/`build` extras (`python -m pip install '.[test]'` / `'.[build]'`)
+  instead of naming versions inside `run:` shell commands, where Dependabot's
+  pip ecosystem cannot see them. coverage is pinned to 7.14.1 (7.10.7 below
+  Python 3.10, which 7.14 requires) and build to 1.6.1 in every workflow, so
+  the declared build environment is the one that publishes.
+- **Bounded build backend**: `setuptools` is capped below the next major
+  (`>=83.0.0,<85` on Python 3.10+, the first release with the CVE-2026-59890
+  fix) and both bounds are scoped by interpreter, because 83 requires 3.10.
+- **`run:` pins are guarded**: `tests/test_compat.py` fails if a workflow
+  reintroduces a package version string or an unscoped coverage pin.
+- **Releases are gated once**: `ci.yml` no longer triggers on `v*` tags, which
+  ran the same 16-leg matrix twice for one release; `release.yml` keeps every
+  release gate. Its test job runs the suite once under coverage instead of
+  twice, keeping the verbose per-test output and the coverage/floor gates.
 - **Anchor normalization**: `findings.normalize_anchor` rewrites ASCII separators
   (`[a.py:1] - flaw -> failure`, `-- flaw => failure`, or a missing separator before the flaw)
   into the canonical em dash and arrow before the DA gate runs. A sound finding is no longer

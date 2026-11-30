@@ -37,7 +37,19 @@ except ImportError:  # POSIX has no msvcrt
 
 
 def _is_link_like(path):
-    """Return True for symlinks and, on Windows, directory junctions."""
+    """Return True for symlinks and, on Windows, junction/reparse points.
+
+    The rule, in order: a symlink is a link; a junction is a link; any other
+    directory reparse point (a volume mount point, a cloud-placeholder folder)
+    is a link too, detected through the stat attribute fallback. A junction
+    that the platform cannot answer for falls through to that fallback
+    instead of being reported as not-a-link. A file reparse point that is not
+    a symlink (an online-only cloud placeholder) is not a link: its bytes
+    hydrate when it is read, so skipping it would silently drop the file.
+
+    This mirrors ccr/cli.py:_is_link_like. install.py ships standalone, so
+    the predicate is duplicated on purpose; the two copies must stay in step.
+    """
     path = Path(path)
     try:
         if os.path.islink(str(path)):
@@ -47,15 +59,20 @@ def _is_link_like(path):
     isjunction = getattr(os.path, "isjunction", None)
     if isjunction is not None:
         try:
-            return bool(isjunction(str(path)))
+            if isjunction(str(path)):
+                return True
         except OSError:
-            return False
+            pass
     try:
         attrs = getattr(os.lstat(str(path)), "st_file_attributes", 0)
     except OSError:
         return False
-    flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return bool(flag and attrs & flag)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    directory = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0)
+    return bool(
+        reparse and directory
+        and attrs & reparse and attrs & directory
+    )
 
 
 def _remove_link_like(path):

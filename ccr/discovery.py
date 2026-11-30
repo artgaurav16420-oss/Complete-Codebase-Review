@@ -117,6 +117,15 @@ CONTAINER_MARKERS = frozenset({
     "Dockerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yml",
 })
 
+# Discovery facts that switch a specialist agent on. Which agent claims each
+# one is manifest-owned (the optional "trigger" field); this list is the set
+# discovery can produce, so a truthy fact that no agent claims is reported
+# instead of silently dropping its domain from the review.
+TRIGGER_FACTS = (
+    "test_files", "dependency_manifests", "ci", "database", "ui_files",
+    "containers", "performance",
+)
+
 
 def _is_test_file(rel_parts, name):
     """Return True when a path looks like a test file."""
@@ -126,9 +135,12 @@ def _is_test_file(rel_parts, name):
         return True
     if name.endswith(TEST_FILE_SUFFIXES):
         return True
-    if Path(name).suffix.lower() not in TEST_FILE_EXTENSIONS:
+    # String splitting instead of Path: this runs once per file in the tree,
+    # and two Path objects per file dominated the walk on a large repo.
+    stem, dot, extension = name.rpartition(".")
+    if not dot or "." + extension.lower() not in TEST_FILE_EXTENSIONS:
         return False
-    stem = Path(name).stem.lower()
+    stem = stem.lower()
     for separator in ("-", "_", "."):
         stem = stem.replace(separator, " ")
     tokens = stem.split()
@@ -167,16 +179,31 @@ def _process_file(full, rel_root, name, size, state):
         top_dirs[top] = top_dirs.get(top, 0) + 1
 
 
+def _is_reparse_stats(info):
+    """Return True when stat attributes mark a reparse point (junction)."""
+    attrs = getattr(info, "st_file_attributes", 0)
+    flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(flag and attrs & flag)
+
+
+def _is_reparse_entry(entry):
+    """Return True for a symlinked or junction DirEntry (loop risk)."""
+    try:
+        if entry.is_symlink():
+            return True
+        return _is_reparse_stats(entry.stat(follow_symlinks=False))
+    except OSError:
+        return False
+
+
 def _is_reparse_dir(path):
     """Return True for symlinked or junction directories (loop risk)."""
     try:
         if os.path.islink(str(path)):
             return True
-        attrs = getattr(os.lstat(str(path)), "st_file_attributes", 0)
+        return _is_reparse_stats(os.lstat(str(path)))
     except OSError:
         return False
-    flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return bool(flag and attrs & flag)
 
 
 def _scan_tree(target, limit, state):
@@ -188,24 +215,46 @@ def _scan_tree(target, limit, state):
             "cannot scan target directory: {} ({})".format(target, exc)
         )
 
-    for root, dirs, names in os.walk(str(target), onerror=_fail):
-        dirs[:] = sorted(
-            d for d in dirs
-            if d not in IGNORED_DIRS and not _is_reparse_dir(Path(root) / d)
-        )
-        rel_root = Path(root).relative_to(target)
-        for name in sorted(names):
+    pending = [target]
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(str(directory)) as iterator:
+                entries = sorted(iterator, key=lambda entry: entry.name)
+        except OSError as exc:
+            _fail(exc)
+        rel_root = directory.relative_to(target)
+        dirs = []
+        files = []
+        for entry in entries:
+            try:
+                # A link to a directory is a directory to the walk, which the
+                # reparse filter then drops; it is never counted as a file.
+                is_dir = entry.is_dir(follow_symlinks=False) or (
+                    entry.is_symlink() and entry.is_dir(follow_symlinks=True)
+                )
+            except OSError:
+                is_dir = False
+            if is_dir:
+                dirs.append(entry)
+            else:
+                files.append(entry)
+        for entry in files:
             if limit and state["files"] >= limit:
                 truncated = True
                 break
-            full = Path(root) / name
             try:
-                size = full.stat().st_size
+                size = entry.stat(follow_symlinks=True).st_size
             except OSError:
                 continue
-            _process_file(full, rel_root, name, size, state)
+            _process_file(Path(entry.path), rel_root, entry.name, size, state)
         if truncated:
             break
+        # Reversed onto the stack so the walk visits sorted siblings in order.
+        for entry in reversed(dirs):
+            if entry.name in IGNORED_DIRS or _is_reparse_entry(entry):
+                continue
+            pending.append(Path(entry.path))
     return truncated
 
 
@@ -379,32 +428,36 @@ def discover(target_dir, max_files=None):
 def active_agents(manifest, facts):
     """Return the agent ids whose health dimensions apply to the target.
 
-    Raises ValueError when a triggered id is missing from the manifest, so a
-    renamed agent fails loudly instead of silently dropping its domain.
+    Each agent claims its dimension through the manifest's optional
+    "trigger" field, so renaming an id keeps the dimension selected under the
+    new name. Raises ValueError when a discovery fact is truthy but no agent
+    claims it, so a deleted trigger fails loudly instead of silently dropping
+    its domain.
     """
-    active = list(manifest.get("base_agents") or [])
-    if facts.get("test_files"):
-        active.append("test_health")
-    if facts.get("dependency_manifests"):
-        active.append("dependencies")
-    if facts.get("ci"):
-        active.append("build_ci")
-    if facts.get("database"):
-        active.append("database")
-    if facts.get("ui_files"):
-        active.append("ui_ux")
-    if facts.get("containers"):
-        active.append("devops")
-    if facts.get("code_files", 0) >= 20 or facts.get("ui_files"):
-        active.append("performance")
-    wanted = set(active)
-    known = {a["id"] for a in manifest["agents"]}
-    unknown = sorted(wanted - known)
-    if unknown:
+    # performance has no fact of its own: enough code, or any UI file, makes
+    # it apply. Derive it here so the returned facts dict stays unchanged.
+    values = dict(facts)
+    values["performance"] = (
+        values.get("code_files", 0) >= 20 or bool(values.get("ui_files"))
+    )
+    selected = set(manifest.get("base_agents") or [])
+    claimed = set()
+    for agent in manifest["agents"]:
+        trigger = agent.get("trigger")
+        if not trigger:
+            continue
+        claimed.add(trigger)
+        if values.get(trigger):
+            selected.add(agent["id"])
+    unclaimed = sorted(
+        name for name in TRIGGER_FACTS
+        if values.get(name) and name not in claimed
+    )
+    if unclaimed:
         raise ValueError(
-            "agent trigger not in manifest: " + ", ".join(unknown)
+            "agent trigger not in manifest: " + ", ".join(unclaimed)
         )
-    return [a["id"] for a in manifest["agents"] if a["id"] in wanted]
+    return [a["id"] for a in manifest["agents"] if a["id"] in selected]
 
 
 def _normalize_agent_token(text):

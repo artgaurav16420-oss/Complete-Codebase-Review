@@ -132,6 +132,7 @@ All return values are plain dicts/lists unless stated otherwise.
 |----------|-----------|---------|
 | `load` | `load(path=None)` | Manifest dict; raises `FileNotFoundError` when the file is missing and `ValueError` for invalid JSON or schema |
 | `validate` | `validate(data)` | `None`; raises `ValueError` with the first schema problem |
+| `apply_settings` | `apply_settings(data)` | `None`; points the findings engine's thread-local settings (security agent id, calibration) at this manifest; `load` calls it, and `pipeline.synthesize` re-applies its own manifest |
 | `agent_ids` | `agent_ids(manifest)` | List of agent ids in manifest order |
 | `agent_by_id` | `agent_by_id(manifest, agent_id)` | Agent dict or `None` |
 | `report_name` | `report_name(manifest, agent_id)` | Report label; raises `ValueError` for unknown ids |
@@ -149,7 +150,7 @@ run writes the prompt, so `validate` rejects both.
 | Function | Signature | Returns |
 |----------|-----------|---------|
 | `discover` | `discover(target_dir, max_files=None)` | Facts dict (`files`, `bytes`, `languages`, `top_dirs`, `ci`, `truncated`, ...) |
-| `active_agents` | `active_agents(manifest, facts)` | Agent ids whose dimensions apply; test health only when tests exist. Raises `ValueError` when a triggered id is absent from the manifest |
+| `active_agents` | `active_agents(manifest, facts)` | Agent ids whose dimensions apply: `base_agents` plus every agent whose `trigger` fact is truthy; `performance` is derived from `code_files >= 20` or any UI file. Raises `ValueError` when a discovery fact is truthy but no agent claims it (a deleted `trigger`); unknown `base_agents` ids are rejected by `manifest.validate` |
 | `select_agents` | `select_agents(manifest, facts, effort='max', override=None)` | Planned ids; precedence is override > Quick Mode > dimensions |
 | `resolve_agent` | `resolve_agent(manifest, token)` | Canonical agent id for an id, report name, or display name |
 | `plan` | `plan(manifest, target_dir, effort='max', override=None, max_files=None)` | `{target, effort, quick_mode, timeout_sec, agents, agent_names, facts}` |
@@ -211,8 +212,8 @@ run writes the prompt, so `validate` rejects both.
 | Function | Signature | Returns |
 |----------|-----------|---------|
 | `build_prompt` | `build_prompt(agent, target, skill_dir, manifest_version='')` | Prompt text |
+| `prompt_name` | `prompt_name(agent_id)` | Canonical prompt file name, `phase_<id>.prompt.md` |
 | `prompt_path` | `prompt_path(out_dir, agent_id)` | `Path` to `phase_<id>.prompt.md` |
-| `result_path` | `result_path(out_dir, agent_id)` | `Path` to `phase_<id>.json` |
 | `is_canonical_name` | `is_canonical_name(filename)` | `bool`; the name carries the `phase_` prefix, matched case-insensitively |
 | `agent_id_from_name` | `agent_id_from_name(filename)` | Agent id encoded in a result file name, or `None` |
 | `discover_results` | `discover_results(out_dir, known=None)` | `(agent_id, Path)` pairs; one definition of "a result file", shared by fixture replay, synthesis and state resume; the suffix is matched case-insensitively; with `known` (the manifest's id set) the name decides, so a corrupt result is reported by path instead of being skipped; the pipeline's own documents are never results, whatever their name |
@@ -222,7 +223,7 @@ run writes the prompt, so `validate` rejects both.
 | `write_prompts` | `write_prompts(manifest, plan, out_dir, skill_dir='')` | Written paths |
 | `load_result` | `load_result(path, agent_id)` | Validated result dict; raises `ValueError` |
 | `load_results` | `load_results(out_dir, agent_ids, required=True)` | `{agent_id: result}`; `phase_<id>.json` wins over `<id>.json` |
-| `RecordedProvider` | `RecordedProvider(fixtures_dir)` | Class holding the fixture dir; `agent_ids()` lists ids for `ccr eval` |
+| `RecordedProvider` | `RecordedProvider(fixtures_dir)` | Class holding the fixture dir; `agent_ids(known=None)` lists ids for `ccr eval`, with `known` (the manifest's id set) limiting them to declared agents |
 | `RecordedProvider.get` | `provider.get(agent_id)` | Validated result dict; `phase_<id>.json` wins over `<id>.json`, raises `ValueError` when the file is malformed or is one of the pipeline's own documents |
 
 ### `ccr.pipeline`
@@ -230,6 +231,7 @@ run writes the prompt, so `validate` rejects both.
 | Function | Signature | Returns |
 |----------|-----------|---------|
 | `check_completion` | `check_completion(manifest, effort, planned, completed)` | Float completion ratio; raises `RuntimeError` below the gate |
+| `ingest_results` | `ingest_results(manifest, results, planned)` | Tuple `(raw, kept, rejected, malformed)`; the one ingestion stage shared by `synthesize` and `validate-results` |
 | `synthesize` | `synthesize(manifest, results, planned, completed=None, target='', facts=None, baseline=None, timestamp=None, re_review_count=0)` | Report model |
 | `malformed_exceeded` | `malformed_exceeded(raw_count, malformed_count)` | `bool`; the single malformed-results rule shared by `synthesize` and `validate-results` |
 | `render` | `render(model, fmt='markdown')` | `{"markdown": ...}`, `{"json": ...}`, or both |
