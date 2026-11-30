@@ -185,7 +185,7 @@ run writes the prompt, so `validate` rejects both.
 | `normalize_anchor` | `normalize_anchor(finding_text)` | Rewrites ASCII separators to the canonical em dash and arrow; idempotent, unchanged when no `[file:line]` anchor or arrow |
 | `anchor_parts` | `anchor_parts(finding_text)` | `(file, line, flaw, failure_mode)` or `None` |
 | `weasel_hits` | `weasel_hits(text)` | Matched weasel phrases |
-| `malformed_rejections` | `malformed_rejections(rejected)` | Filtered rejection records for the eval path |
+| `malformed_rejections` | `malformed_rejections(rejected)` | Rejections caused by an empty finding or a text without the canonical `[file:line] — flaw → failure` shape (missing anchor or arrow) |
 | `review_findings` | `review_findings(raw_findings, floors=None)` | `(kept, rejected)` after mechanical DA checks; weasel hits stay in `kept` as `QUESTIONABLE` with a `weasel_word` marker |
 | `dedup` | `dedup(findings)` | Deduplicated list; same-line findings merge only when their flaw-token sets intersect |
 | `assign_ids` | `assign_ids(findings)` | Same list with `F-001` style ids |

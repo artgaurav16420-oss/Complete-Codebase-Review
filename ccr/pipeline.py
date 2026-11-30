@@ -82,7 +82,8 @@ def ingest_results(manifest, results, planned):
         flattened and annotated with its domain and agent, ``kept`` is what
         survived the mechanical DA checks, ``rejected`` is the rest, and
         ``malformed`` is the subset of ``raw`` rejected for an empty text or
-        a missing anchor.
+        for a text without the canonical ``[file:line] — flaw → failure``
+        shape (a missing anchor or a missing arrow).
 
     Raises:
         ValueError: When ``planned`` names an agent the manifest lacks.

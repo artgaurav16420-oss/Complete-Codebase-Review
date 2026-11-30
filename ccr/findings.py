@@ -85,7 +85,13 @@ MALFORMED_REASONS = ("anchor", "empty finding")
 
 
 def malformed_rejections(rejected):
-    """Return rejections caused by empty text or a missing anchor."""
+    """Return rejections caused by an empty text or a broken anchor.
+
+    A finding with a ``[file:line]`` prefix but no arrow is malformed too:
+    the mechanical gate rejects anything that is not the canonical
+    ``[file:line] — flaw → failure`` shape, so the reason reads "missing
+    [file:line] anchor or missing arrow".
+    """
     return [
         item for item in rejected
         if any(
