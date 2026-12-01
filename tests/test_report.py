@@ -274,6 +274,42 @@ class TestMarkdown(unittest.TestCase):
                 "safetext",
             )
 
+    def test_report_cells_keep_a_space_where_a_separator_was(self):
+        # The control-character filter drops \n, \r, \t, \x0b, \x0c and \x85
+        # as well, so the separator has to become a space before it runs.
+        # Gluing the two words changes what the reviewer reads and, in a
+        # table, can merge two cells' worth of text into one.
+        for separator in ("\n", "\r\n", "\t", "\x0b", "\x0c", "\x85"):
+            self.assertEqual(
+                report_mod._escape_cell("flaw" + separator + "caused"),
+                "flaw caused",
+            )
+
+    def test_report_cells_drop_terminal_control_characters(self):
+        # ESC, BEL and backspace drive ANSI sequences (title rewrite, screen
+        # clear, OSC 52 clipboard write) when the report is printed, so a
+        # finding lifted from an untrusted result must not carry them.
+        self.assertEqual(
+            report_mod._strip_format("safe\x1b]0;title\x07text\x08"),
+            "safe]0;titletext",
+        )
+
+    def test_executive_summary_refuses_non_integer_size_facts(self):
+        # The size facts come from the cache's ccr-state.json, which is not
+        # trusted input: a string there must not close the table or inject
+        # sections of its own.
+        bad = copy.deepcopy(self.model)
+        bad["codebase_size"] = {
+            "files": "1 |\n## Forged",
+            "languages": 3,
+            "modules": None,
+        }
+        md = report_mod.render_markdown(bad)
+        self.assertNotIn("## Forged", md)
+        self.assertIn(
+            "0 files, 3 languages, 0 top-level modules", md,
+        )
+
     def test_internal_validator_rejects_missing_section(self):
         broken = self.md.replace("## Agent Status", "")
         self.assertTrue(report_mod.validate_markdown(broken))

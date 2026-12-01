@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from ccr import manifest as manifest_mod
 from ccr import providers
@@ -160,6 +161,49 @@ class TestLoadResults(unittest.TestCase):
         self._write("security.json", {"findings": ["text"]})
         with self.assertRaises(ValueError):
             providers.load_result(self.dir / "security.json", "security")
+
+
+class TestResultPassEconomy(unittest.TestCase):
+    """One pass reads the cache once, not once per agent and per question."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.names = ["security", "architecture", "testing"]
+        for agent_id in self.names:
+            (self.dir / (agent_id + ".json")).write_text(
+                json.dumps({"findings": []}), encoding="utf-8"
+            )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_load_results_lists_and_parses_one_time_each(self):
+        listings = []
+        reads = []
+        real_paths = providers._result_paths
+        real_read = providers._read_json
+
+        def counting_paths(root):
+            listings.append(root)
+            return real_paths(root)
+
+        def counting_read(path):
+            reads.append(str(path))
+            return real_read(path)
+
+        with mock.patch.object(providers, "_result_paths", counting_paths), \
+                mock.patch.object(providers, "_read_json", counting_read):
+            results = providers.load_results(self.dir, self.names)
+        self.assertEqual(sorted(results), sorted(self.names))
+        # The directory is listed for the whole call, and each result file
+        # is parsed once, however many agents were asked for and however many
+        # questions the loader has to answer about each file.
+        self.assertEqual(len(listings), 1)
+        self.assertEqual(len(reads), len(self.names))
+        self.assertEqual(
+            sorted(reads), sorted(str(self.dir / (n + ".json")) for n in self.names)
+        )
 
 
 class TestRecordedProvider(unittest.TestCase):

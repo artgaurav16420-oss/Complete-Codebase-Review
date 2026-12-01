@@ -44,22 +44,67 @@ PHASE_GATES = {
 
 AGENT_STATES = ("completed", "failed")
 
-# Fields that a hand-edited or older state file may omit. Values are copied
-# so callers never share the mutable defaults.
-DEFAULTS = {
-    "skill_dir": "",
-    "effort": "max",
-    "current_step": "",
-    "agents_completed": [],
-    "agents_failed": [],
-    "completed_count": 0,
-    "total_agents": 0,
-    "facts": {},
-    "re_review_count": 0,
-    "local_loop_iterations": 0,
-    "external_fix_rounds": 0,
-    "last_checkpoint_ts": "",
+
+def completion_key(effort):
+    """Return the manifest threshold key for an effort level."""
+    return "quick_completion" if effort == "min" else "full_completion"
+
+
+def completed_ratio(planned, completed):
+    """Return completed agents over the planned roster, deduplicated.
+
+    The state file and the synthesis gate answer the same question, so the
+    rule lives here once. A merged or hand-edited roster can repeat an id:
+    check_completion deduplicates before dividing, and counting a repeat twice
+    would either overstate coverage or block a run that finished every agent.
+    """
+    planned = list(dict.fromkeys(planned or []))
+    if not planned:
+        return 0.0
+    completed = list(dict.fromkeys(completed or []))
+    completed = [agent_id for agent_id in completed if agent_id in planned]
+    return min(len(completed) / len(planned), 1.0)
+
+
+def _string_list(name, value):
+    """Raise unless value is a JSON array of agent-id strings."""
+    if not isinstance(value, list):
+        raise ValueError("state " + name + " must be a JSON array")
+    for entry in value:
+        if not isinstance(entry, str):
+            raise ValueError("state " + name + " entries must be strings")
+
+
+# The one description of the state schema: (default, check, required). A
+# missing optional field takes its default on load, a present one runs its
+# check, and a required one must be present. A new field is added here once
+# and picks up every behaviour. A field with no check (``None``) is written by
+# this module only, so a malformed value fails at the consumer that reads it
+# rather than being rejected from every older file. ``new_state`` creates the
+# required fields with their real values (the phase gates, the resolved
+# target), so their defaults here are only what a loaded file may omit.
+SCHEMA = {
+    "target_dir": ("", None, True),
+    "current_phase": (1, None, True),
+    "phase_gates": ({}, None, True),
+    "agents_planned": ([], _string_list, True),
+    "skill_dir": ("", None, False),
+    "effort": ("max", None, False),
+    "run_token": ("", None, False),
+    "current_step": ("", None, False),
+    "agents_completed": ([], _string_list, False),
+    "agents_failed": ([], _string_list, False),
+    "completed_count": (0, None, False),
+    "total_agents": (0, None, False),
+    "facts": ({}, None, False),
+    "re_review_count": (0, None, False),
+    "local_loop_iterations": (0, None, False),
+    "external_fix_rounds": (0, None, False),
+    "last_checkpoint_ts": ("", None, False),
 }
+
+# Field values are copied so callers never share the mutable defaults.
+DEFAULTS = {name: spec[0] for name, spec in SCHEMA.items()}
 
 
 def _defaults_copy():
@@ -79,13 +124,30 @@ def _apply_defaults(data):
     """Fill optional state fields on a loaded dict."""
     if "total_agents" not in data:
         data["total_agents"] = len(data["agents_planned"])
-    for key, value in _defaults_copy().items():
-        if key not in data:
-            data[key] = value
+    for name, (default, _check, required) in SCHEMA.items():
+        if required or name in data:
+            continue
+        if isinstance(default, dict):
+            data[name] = dict(default)
+        elif isinstance(default, list):
+            data[name] = list(default)
+        else:
+            data[name] = default
     try:
         data["re_review_count"] = int(data.get("re_review_count") or 0)
     except (TypeError, ValueError, OverflowError):
         data["re_review_count"] = 0
+
+
+def new_run_token():
+    """Return a fresh identifier for one record run.
+
+    A synthesis writes its report without holding the state lock, and a
+    ``record`` can replace the state file under it while it runs. The roster
+    alone cannot tell the two runs apart, because Quick Mode plans the same
+    ids again, so the credit step compares this token instead.
+    """
+    return os.urandom(8).hex()
 
 
 def new_state(target_dir, skill_dir="", effort="max"):
@@ -133,9 +195,12 @@ class State:
         """Reject structurally broken state files."""
         if not isinstance(data, dict):
             raise ValueError("state must be a JSON object")
-        for key in ("target_dir", "current_phase", "phase_gates", "agents_planned"):
-            if key not in data:
-                raise ValueError("state missing key: " + key)
+        for name, (_default, check, required) in SCHEMA.items():
+            present = name in data
+            if required and not present:
+                raise ValueError("state missing key: " + name)
+            if present and check is not None:
+                check(name, data[name])
         if data["target_dir"] is not None and not isinstance(
             data["target_dir"], str
         ):
@@ -146,20 +211,6 @@ class State:
             raise ValueError("state target_dir must be a string")
         if not isinstance(data["phase_gates"], dict):
             raise ValueError("state phase_gates must be a JSON object")
-        # Roster entries are ids. Anything else (a hand-edited object, a null)
-        # reaches dict.fromkeys in completion_ratio, which raises TypeError on
-        # an unhashable entry after load() has already reported success.
-        for key in ("agents_planned", "agents_completed", "agents_failed"):
-            if key not in data:
-                continue
-            entries = data[key]
-            if not isinstance(entries, list):
-                raise ValueError("state " + key + " must be a JSON array")
-            for entry in entries:
-                if not isinstance(entry, str):
-                    raise ValueError(
-                        "state " + key + " entries must be strings"
-                    )
         if isinstance(data["current_phase"], bool):
             raise ValueError(
                 "state current_phase must be an integer, not a boolean"
@@ -221,6 +272,32 @@ class State:
         self.data["total_agents"] = len(agent_ids)
         self.save()
 
+    def record_agents(self, agent_ids, save=True):
+        """Record the planned agents whose results a synthesis ingested.
+
+        ``synthesize`` used to leave ``agents_completed`` empty, so
+        ``completion_ratio`` reported 0/N for a finished run and a resume
+        re-spawned every agent. The roster is authoritative: an ingested id
+        the plan never named is not progress in this run.
+
+        An empty roster is unknown, not zero. ``completion_ratio`` falls back
+        to ``total_agents`` there, so rewriting the buckets from a roster
+        that names nothing would erase the completions that fallback
+        reports and report a finished run as 0%.
+        """
+        planned = self.data["agents_planned"] or []
+        if not planned:
+            return
+        ingested = set(agent_ids)
+        completed = [agent_id for agent_id in planned if agent_id in ingested]
+        self.data["agents_completed"] = completed
+        self.data["agents_failed"] = [
+            agent_id for agent_id in planned if agent_id not in ingested
+        ]
+        self.data["completed_count"] = len(completed)
+        if save:
+            self.save()
+
     def record_agent(self, agent_id, status="completed"):
         """Record an agent result. Status is 'completed' or 'failed'."""
         if status not in AGENT_STATES:
@@ -243,28 +320,25 @@ class State:
         """Return completed agents divided by planned agents (0.0 if none).
 
         The denominator is the planned roster, matching
-        ccr.pipeline.check_completion. total_agents is only a fallback for
-        state files written before agents_planned was populated: trusting it
-        first lets a stale count report 0% for a run that finished.
+        ccr.pipeline.check_completion, which shares ``completed_ratio``.
+        total_agents is only a fallback for state files written before
+        agents_planned was populated: trusting it first lets a stale count
+        report 0% for a run that finished.
         """
-        # A merged or hand-edited roster can repeat an id. check_completion
-        # deduplicates before dividing, so the denominator here must do the
-        # same or a run that finished every distinct agent reports a lower
-        # ratio and blocks the gate.
         planned = list(dict.fromkeys(self.data["agents_planned"] or []))
-        total = len(planned) or self.data["total_agents"]
+        if planned:
+            return completed_ratio(planned, self.data["agents_completed"])
+        total = self.data["total_agents"]
         if not total:
             return 0.0
         # A hand-edited or merged state file can repeat an id; counting it
         # twice would report more than the roster and pass the gate early.
         completed = list(dict.fromkeys(self.data["agents_completed"]))
-        if planned:
-            completed = [agent_id for agent_id in completed if agent_id in planned]
         return min(len(completed) / total, 1.0)
 
     def threshold_passed(self, manifest):
         """Return True when enough agents completed to continue."""
-        key = "quick_completion" if self.data["effort"] == "min" else "full_completion"
+        key = completion_key(self.data["effort"])
         return self.completion_ratio() >= manifest["thresholds"][key]
 
 

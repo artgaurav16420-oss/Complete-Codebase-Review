@@ -7,6 +7,7 @@ from pathlib import Path
 from . import findings as findings_mod
 from . import manifest as manifest_mod
 from . import report as report_mod
+from . import state as state_mod
 from .fileio import write_text
 from .providers import RecordedProvider
 
@@ -33,14 +34,15 @@ def check_completion(manifest, effort, planned, completed):
     if not planned:
         return 0.0
     planned = list(dict.fromkeys(planned))
-    completed = list(dict.fromkeys(completed))
-    completed = [agent_id for agent_id in completed if agent_id in planned]
-    ratio = len(completed) / len(planned)
-    key = "quick_completion" if effort == "min" else "full_completion"
-    threshold = manifest["thresholds"][key]
+    ratio = state_mod.completed_ratio(planned, completed)
+    threshold = manifest["thresholds"][state_mod.completion_key(effort)]
     if ratio < threshold:
+        delivered = len([
+            agent_id for agent_id in dict.fromkeys(completed)
+            if agent_id in planned
+        ])
         raise RuntimeError(
-            f"insufficient agent coverage: {len(completed)}/{len(planned)} "
+            f"insufficient agent coverage: {delivered}/{len(planned)} "
             f"({ratio:.0%}) below {threshold:.0%}"
         )
     return ratio
@@ -115,7 +117,7 @@ def _canonicalize_baseline(model, manifest):
     some other agent's report name happens to match it. Without that, one
     agent's score would be redirected onto another's and overwritten.
     """
-    agent_ids = {a["id"] for a in manifest["agents"]}
+    agent_ids = set(manifest_mod.agent_ids(manifest))
     display_to_id = {
         a["report"]: a["id"]
         for a in manifest["agents"]
@@ -310,7 +312,7 @@ def run_eval(manifest, fixtures_dir, expected_path):
     # Only manifest agents are replayed. A file that merely looks like a
     # result (a findings-only object written beside the fixtures) must not
     # become an agent id synthesize then rejects as unknown.
-    planned = {agent["id"] for agent in manifest["agents"]}
+    planned = set(manifest_mod.agent_ids(manifest))
     agent_ids = provider.agent_ids(planned)
     if not agent_ids:
         raise ValueError("no fixture results in " + str(fixtures_dir))

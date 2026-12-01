@@ -17,7 +17,9 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  # A superseded pull request costs nothing to cancel; a main push is the
+  # record of what landed, so cancelling it leaves that commit unverified.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -120,6 +122,30 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File tests/Test-Windows.ps1
         shell: powershell
 
+  bash-suite:
+    # test.sh is the documented entry point (`make test`), and CI used to run
+    # it only with --skill-checks-only, so the half that runs the drift check,
+    # eval, compliance suites and the coverage gates never executed as a
+    # script. One leg runs it in full instead of multiplying it by the matrix.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install test dependencies
+        run: python -m pip install '.[test]'
+
+      - name: Run the full test.sh
+        run: bash test.sh
+        shell: bash
+
   commit-hygiene:
     # An empty commit reports work that does not exist and cannot be reverted
     # (F-083/F-084). Commit scope is a human decision; the empty tree is the
@@ -195,3 +221,22 @@ jobs:
             exit 1
           fi
           echo "[SUCCESS] ccr --version matches pyproject.toml: $output"
+
+      - name: Run a real subcommand from the wheel
+        # --version is answered from the generated literal before any
+        # subcommand runs, so a wheel that lost ccr/pipeline.json still
+        # answered it. plan loads the manifest and exits 2 without it.
+        run: |
+          ccr plan . --json > plan.json
+          python -c "import json; data = json.load(open('plan.json', encoding='utf-8')); assert data['agents'], 'plan listed no agents'"
+          echo "[SUCCESS] wheel runs ccr plan with $(python -c "import json; print(len(json.load(open('plan.json', encoding='utf-8'))['agents']))") agents"
+
+      - name: Install and exercise the sdist
+        # release.yml uploads dist/*.tar.gz, so the artifact users build from
+        # must install and run, not only the wheel.
+        run: |
+          python -m venv .sdist-venv
+          .sdist-venv/bin/python -m pip install dist/*.tar.gz
+          .sdist-venv/bin/ccr plan . --json > sdist-plan.json
+          python -c "import json; data = json.load(open('sdist-plan.json', encoding='utf-8')); assert data['agents'], 'sdist plan listed no agents'"
+          echo "[SUCCESS] sdist installs and runs ccr plan"

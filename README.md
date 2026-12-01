@@ -419,7 +419,7 @@ This project follows the [Contributor Covenant](https://www.contributor-covenant
 |-------|---------|----------|
 | Python compliance | `python tests/compliance_test.py` | SKILL.md contract checks |
 | Review skill compliance | `python tests/review_compliance_test.py` | `skills/review/SKILL.md` contract checks |
-| Python unit suite | `python -m unittest discover -s tests -p "test_*.py"` | Seconds on Windows (6.3s measured for 865 tests) |
+| Python unit suite | `python -m unittest discover -s tests -p "test_*.py"` | Seconds on Windows; the suite prints its own count and timing |
 | Install tests | `python tests/test_install.py` | Installer: target paths, copy, checksums |
 | Uninstall tests | `python tests/test_uninstall.py` | `--uninstall` removal, dry-run, Windows junctions |
 | Pipeline core | `python tests/test_pipeline_core.py` | Gates, synthesis, rendering |
@@ -427,7 +427,7 @@ This project follows the [Contributor Covenant](https://www.contributor-covenant
 | Organizer benchmark | `python -m ccr eval --fixtures tests/fixtures/organizer/agents --expected tests/fixtures/organizer/expected.json` | Real recorded run, 94% verified precision |
 | Generated docs | `python tools/generate.py --check` | Manifest/doc drift |
 | Bash integration | `./test.sh` | Aggregate gate (Unix only) |
-| Windows test | `powershell tests/Test-Windows.ps1` | End-to-end (Windows) |
+| Windows test | `powershell -ExecutionPolicy Bypass -File tests/Test-Windows.ps1` | End-to-end (Windows) |
 
 `./test.sh` is the aggregate gate on Unix: skill contract checks, generated-doc
 drift, `ccr eval`, both compliance suites, and the unit suite under coverage.

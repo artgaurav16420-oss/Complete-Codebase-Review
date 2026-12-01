@@ -9,6 +9,7 @@ import json
 import re
 from pathlib import Path
 
+from . import constants
 from .fileio import write_text
 
 # Any control character (including newlines) collapses to a space so a value
@@ -94,7 +95,7 @@ def build_prompt(agent, target, skill_dir, manifest_version=""):
 
 # The result-file convention lives here and nowhere else: record writes it,
 # synthesize reads it, and state resume and fixture replay discover it.
-PHASE_PREFIX = "phase_"
+PHASE_PREFIX = constants.PHASE_PREFIX
 PROMPT_SUFFIX = ".prompt.md"
 RESULT_SUFFIX = ".json"
 
@@ -134,48 +135,40 @@ def agent_id_from_name(filename):
     return stem or None
 
 
-def _is_result_candidate(path):
-    """True when path holds something load_result should be asked about.
-
-    The canonical phase_<id>.json name is written by the pipeline for an agent
-    and nothing else, so anything under it is a result however broken, and
-    load_result is the right place to say what is wrong. The one exception is
-    a file that parses as one of the pipeline's own documents: a report saved
-    under that name is that document, not the agent's result. In the bare
-    fixture layout a stray json of any kind may sit beside the fixtures, so
-    there a json object without a findings list (a baseline, a report, a state
-    file) is not a result: the findings list is what says the file is an
-    agent result at all. One that is not even an object is kept so
-    load_result can name that too.
-
-    A result may carry more than the three keys the prompt asks for and the
-    loader accepts it, so the rule is not a whitelist of the result keys: it
-    is the pipeline's own documents, the only files that carry a findings
-    list and are not an agent result. The document test is shared with
-    ``is_pipeline_document`` so discovery and loading agree in both
-    directions.
-    """
-    if not path.is_file():
-        return False
-    if is_canonical_name(path):
-        return not is_pipeline_document(path)
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict):
-        return True
-    if not isinstance(data.get("findings"), list):
-        return False
-    return not is_pipeline_document(path)
-
-
 # Keys that identify an agent result even when it carries a document key.
 # A result may hold more than the prompt's three keys, and an LLM adding
 # `overall_health` beside its findings must not turn the result into the
 # report. A document is a document only when no result identity is present.
 RESULT_IDENTITY_KEYS = frozenset({"agent", "score"})
+
+
+def _read_json(path):
+    """Read one json file, returning (data, error).
+
+    The error is returned instead of raised so a scan can classify a file it
+    cannot parse without reading it a second time, and so the loader can name
+    the file in the message it raises.
+    """
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            return json.load(f), None
+    except (OSError, ValueError) as exc:
+        return None, exc
+
+
+def _is_document(data):
+    """True when already-parsed data is one of the pipeline's own documents.
+
+    Key presence alone is not enough: a result may carry an extra top-level
+    key that happens to be one of ``DOCUMENT_KEYS``. The result-identity keys
+    (``agent``/``score``) decide: a file carrying both is a result, because
+    the loader accepts the extra keys and discovery and loading must agree.
+    """
+    if not isinstance(data, dict):
+        return False
+    if not (set(data) & DOCUMENT_KEYS):
+        return False
+    return not (set(data) & RESULT_IDENTITY_KEYS)
 
 
 def is_pipeline_document(path):
@@ -192,16 +185,40 @@ def is_pipeline_document(path):
     (``agent``/``score``) decide: a file carrying both is a result, because
     the loader accepts the extra keys and discovery and loading must agree.
     """
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+    data, _error = _read_json(path)
+    return _is_document(data)
+
+
+def _candidate_from_data(path, data, error):
+    """True when a scanned entry is a result file worth discovering.
+
+    The canonical phase_<id>.json name is written by the pipeline for an agent
+    and nothing else, so anything under it is a result however broken, and
+    the loader is the right place to say what is wrong. The one exception is
+    a file that parses as one of the pipeline's own documents: a report saved
+    under that name is that document, not the agent's result. In the bare
+    fixture layout a stray json of any kind may sit beside the fixtures, so
+    there a file that does not parse, or a json object without a findings
+    list (a baseline, a report, a state file), is not a result: the findings
+    list is what says the file is an agent result at all. One that is not
+    even an object is kept so the loader can name that too.
+
+    A result may carry more than the three keys the prompt asks for and the
+    loader accepts it, so the rule is not a whitelist of the result keys: it
+    is the pipeline's own documents, the only files that carry a findings
+    list and are not an agent result. The document test is shared with
+    ``is_pipeline_document`` so discovery and loading agree in both
+    directions.
+    """
+    if is_canonical_name(path):
+        return not _is_document(data)
+    if error is not None:
         return False
     if not isinstance(data, dict):
+        return True
+    if not isinstance(data.get("findings"), list):
         return False
-    if not (set(data) & DOCUMENT_KEYS):
-        return False
-    return not (set(data) & RESULT_IDENTITY_KEYS)
+    return not _is_document(data)
 
 
 def _result_paths(root):
@@ -239,6 +256,33 @@ def _result_paths(root):
     return canonical + bare
 
 
+def _scan_results(root):
+    """List a directory once and parse each result candidate once.
+
+    Returns (path, data, error) for every entry ``_result_paths`` accepts, in
+    the same order, so canonical names come first. Discovery, the finder and
+    the loader all consume this: before, each of them listed the directory
+    again and a candidate could be parsed three times in one pass.
+    """
+    return [
+        (path,) + _read_json(path) for path in _result_paths(root)
+    ]
+
+
+def _first_result_entry(entries, agent_id):
+    """Return the (path, data, error) the finder would name for an agent.
+
+    The first entry carrying the id that is not one of the pipeline's own
+    documents wins, matching the canonical-first order of the scan.
+    """
+    for path, data, error in entries:
+        if agent_id_from_name(path) != agent_id:
+            continue
+        if not _is_document(data):
+            return path, data, error
+    return None
+
+
 def discover_results(out_dir, known=None):
     """Return (agent_id, path) pairs for the agent results in a directory.
 
@@ -262,16 +306,16 @@ def discover_results(out_dir, known=None):
     """
     found = []
     seen = set()
-    for path in _result_paths(out_dir):
+    for path, data, error in _scan_results(out_dir):
         agent_id = agent_id_from_name(path)
         if agent_id is None or agent_id in seen:
             continue
         if known is None:
-            if not _is_result_candidate(path):
+            if not _candidate_from_data(path, data, error):
                 continue
         elif agent_id not in known:
             continue
-        elif is_pipeline_document(path):
+        elif _is_document(data):
             # A document named for a planned agent is that document, not the
             # agent's result. find_result refuses it, so counting it here
             # would put an agent in the roster that the loader cannot load.
@@ -297,12 +341,8 @@ def find_result(out_dir, agent_id):
     findings into the report. The canonical name is no exception — a report
     saved as phase_<id>.json is that report, not the agent's result.
     """
-    for path in _result_paths(out_dir):
-        if agent_id_from_name(path) != agent_id:
-            continue
-        if not is_pipeline_document(path):
-            return path
-    return None
+    entry = _first_result_entry(_scan_results(out_dir), agent_id)
+    return entry[0] if entry is not None else None
 
 
 def write_prompts(manifest, plan, out_dir, skill_dir=""):
@@ -325,16 +365,15 @@ def write_prompts(manifest, plan, out_dir, skill_dir=""):
     return written
 
 
-def load_result(path, agent_id):
-    """Load and validate one agent result file."""
-    try:
-        with open(path, encoding="utf-8-sig") as f:
-            data = json.load(f)
-    except ValueError as exc:
+def _validated(data, error, path):
+    """Validate parsed result data, raising the loader's error for path."""
+    if error is not None:
+        if isinstance(error, OSError):
+            raise error
         # Name the file: the json error on its own says where in the text,
         # not which result it belongs to.
         raise ValueError(
-            "agent result is not valid JSON: {} ({})".format(path, exc)
+            "agent result is not valid JSON: {} ({})".format(path, error)
         )
     if not isinstance(data, dict):
         raise ValueError("agent result must be an object: " + str(path))
@@ -346,8 +385,21 @@ def load_result(path, agent_id):
             raise ValueError(f"finding {index} must be an object: {path}")
         if "finding" not in finding:
             raise ValueError(f"finding {index} missing text: {path}")
+    return data
+
+
+def _load_entry(entry, agent_id):
+    """Validate one scanned entry as the named agent's result."""
+    path, data, error = entry
+    data = _validated(data, error, path)
     data.setdefault("agent", agent_id)
     return data
+
+
+def load_result(path, agent_id):
+    """Load and validate one agent result file."""
+    data, error = _read_json(path)
+    return _load_entry((path, data, error), agent_id)
 
 
 def load_results(out_dir, agent_ids, required=True):
@@ -355,6 +407,9 @@ def load_results(out_dir, agent_ids, required=True):
 
     Accepts either phase_<id>.json (record/synthesize workflow) or
     <id>.json (fixture replay). Missing results raise when required.
+
+    The directory is listed and each candidate parsed once for the whole
+    call, so loading N agents no longer lists the cache N times.
 
     Args:
         out_dir: Cache directory.
@@ -367,12 +422,13 @@ def load_results(out_dir, agent_ids, required=True):
     Raises:
         FileNotFoundError: If required results are missing.
     """
+    entries = _scan_results(out_dir)
     results = {}
     missing = []
     for agent_id in agent_ids:
-        path = find_result(out_dir, agent_id)
-        if path is not None:
-            results[agent_id] = load_result(path, agent_id)
+        entry = _first_result_entry(entries, agent_id)
+        if entry is not None:
+            results[agent_id] = _load_entry(entry, agent_id)
         else:
             missing.append(agent_id)
     if missing and required:
@@ -403,12 +459,12 @@ class RecordedProvider:
 
     def get(self, agent_id):
         """Return the recorded result for an agent."""
-        path = find_result(self.dir, agent_id)
-        if path is None:
+        entry = _first_result_entry(_scan_results(self.dir), agent_id)
+        if entry is None:
             # The finder is the one place that decides what an agent's file
             # is. Loading the bare name here anyway would read a file the
             # finder rejected, such as the report, as the agent's result.
             raise ValueError(
                 "no agent result for " + agent_id + " in " + str(self.dir)
             )
-        return load_result(path, agent_id)
+        return _load_entry(entry, agent_id)

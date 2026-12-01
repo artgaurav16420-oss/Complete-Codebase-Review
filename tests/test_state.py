@@ -52,6 +52,26 @@ class TestStateLifecycle(unittest.TestCase):
         state.State.create(self.path, self.tmp.name)
         self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
 
+    def test_failed_serialization_keeps_the_old_state_and_no_temp(self):
+        # The cleanup branch exists for exactly this: a write that fails
+        # after mkstemp must not leave a temp file or a half-written state.
+        created = state.State.create(self.path, self.tmp.name)
+        before = self.path.read_text(encoding="utf-8")
+        created.data["not_json"] = object()
+        with self.assertRaises(TypeError):
+            created.save()
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+        self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
+
+    def test_failed_replace_keeps_the_old_state_and_no_temp(self):
+        created = state.State.create(self.path, self.tmp.name)
+        before = self.path.read_text(encoding="utf-8")
+        with patch("ccr.state.os.replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                created.save()
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+        self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
+
     def test_corrupt_state_rejected(self):
         self.path.parent.mkdir(parents=True)
         # Every required key present, so the only thing wrong is the phase:
@@ -135,6 +155,27 @@ class TestStateLifecycle(unittest.TestCase):
             state.State.load(self.path)
         self.assertIn("agents_completed entries must be strings",
                       str(caught.exception))
+
+    def test_a_schema_entry_describes_default_and_check_together(self):
+        # One description: a field added to SCHEMA once is both defaulted on
+        # load and validated when present, without editing DEFAULTS,
+        # new_state or _validate.
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({
+            "target_dir": self.tmp.name,
+            "current_phase": 1,
+            "phase_gates": {},
+            "agents_planned": [],
+        }), encoding="utf-8")
+        state.SCHEMA["probe"] = (7, state._string_list, False)
+        try:
+            loaded = state.State.load(self.path)
+            self.assertEqual(loaded.data["probe"], 7)
+            with self.assertRaises(ValueError) as caught:
+                state.State._validate(dict(loaded.data, probe=["ok", 1]))
+            self.assertIn("probe entries must be strings", str(caught.exception))
+        finally:
+            del state.SCHEMA["probe"]
 
     def test_minimal_state_gets_defaults(self):
         self.path.parent.mkdir(parents=True)
@@ -252,6 +293,28 @@ class TestAgents(unittest.TestCase):
         self.state.record_agent("security", status="failed")
         self.assertEqual(self.state.data["agents_completed"], [])
         self.assertEqual(self.state.data["agents_failed"], ["security"])
+
+    def test_record_agents_counts_only_the_planned_roster(self):
+        self.state.record_agents(["security", "ghost"])
+        self.assertEqual(self.state.data["agents_completed"], ["security"])
+        self.assertEqual(
+            self.state.data["agents_failed"], ["architecture", "documentation"]
+        )
+        self.assertEqual(self.state.data["completed_count"], 1)
+
+    def test_record_agents_leaves_an_unknown_roster_alone(self):
+        # An empty roster is unknown, not zero: completion_ratio falls back to
+        # total_agents there, and rewriting the buckets from a roster that
+        # names nothing would report a finished run as 0% and re-spawn every
+        # agent on resume.
+        data = self.state.data
+        data["agents_planned"] = []
+        data["agents_completed"] = ["security"]
+        data["completed_count"] = 1
+        self.state.record_agents(["architecture"])
+        self.assertEqual(data["agents_completed"], ["security"])
+        self.assertEqual(data["completed_count"], 1)
+        self.assertAlmostEqual(self.state.completion_ratio(), 1 / 3)
 
     def test_threshold_pass(self):
         for agent_id in ("security", "architecture", "documentation"):

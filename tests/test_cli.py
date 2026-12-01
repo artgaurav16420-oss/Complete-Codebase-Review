@@ -1,6 +1,7 @@
 """Tests for ccr.cli: subcommands, exit codes, and output."""
 
 import contextlib
+import copy
 import inspect
 import io
 import json
@@ -770,10 +771,17 @@ class TestEvalExit(unittest.TestCase):
 class TestAgentsOverride(unittest.TestCase):
     """--agents wins, CODE_REVIEW_AGENTS is the documented fallback."""
 
+    @classmethod
+    def setUpClass(cls):
+        cls.manifest = cli.manifest_mod.load()
+
     def test_flag_wins_over_env(self):
         env = {"CODE_REVIEW_AGENTS": "security"}
         with mock.patch.dict(os.environ, env, clear=False):
-            self.assertEqual(cli._agents_override("architecture"), "architecture")
+            self.assertEqual(
+                cli._agents_override("architecture", self.manifest),
+                "architecture",
+            )
 
     def test_env_used_when_flag_is_absent(self):
         with mock.patch.dict(
@@ -781,21 +789,32 @@ class TestAgentsOverride(unittest.TestCase):
             clear=False,
         ):
             self.assertEqual(
-                cli._agents_override(None), "architecture , test_health"
+                cli._agents_override(None, self.manifest),
+                "architecture , test_health",
             )
 
     def test_explicit_empty_flag_ignores_env(self):
         with mock.patch.dict(os.environ, {"CODE_REVIEW_AGENTS": "security"}, clear=False):
-            self.assertIsNone(cli._agents_override(""))
+            self.assertIsNone(cli._agents_override("", self.manifest))
 
     def test_none_when_neither_is_set(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CODE_REVIEW_AGENTS", None)
-            self.assertIsNone(cli._agents_override(None))
+            self.assertIsNone(cli._agents_override(None, self.manifest))
 
     def test_blank_env_is_none(self):
         with mock.patch.dict(os.environ, {"CODE_REVIEW_AGENTS": "   "}, clear=False):
-            self.assertIsNone(cli._agents_override(None))
+            self.assertIsNone(cli._agents_override(None, self.manifest))
+
+    def test_agent_var_name_follows_a_manifest_rename(self):
+        renamed = copy.deepcopy(self.manifest)
+        for var in renamed["env_vars"]:
+            if var.get("key") == "agents":
+                var["name"] = "CCR_AGENTS_RENAMED"
+        with mock.patch.dict(os.environ, {"CCR_AGENTS_RENAMED": "security"}):
+            self.assertEqual(
+                cli._agents_override(None, renamed), "security"
+            )
 
 
 class TestModuleEntrypoint(unittest.TestCase):

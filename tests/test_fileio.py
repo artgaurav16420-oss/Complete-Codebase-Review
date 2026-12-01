@@ -79,6 +79,22 @@ class TestFileioWriteText(unittest.TestCase):
         with self.assertRaises(OSError):
             write_text(link / "note.txt", "x", root=link)
 
+    def test_directory_link_root_is_refused(self):
+        # Runs on the Windows leg: a junction is creatable without the
+        # symlink privilege, and the root guard must treat it as a link or
+        # the write lands in the junction target instead of the named root.
+        real = self.dir / "real"
+        real.mkdir()
+        link = self.dir / "linkroot"
+        try:
+            create_directory_link(link, real)
+        except OSError as exc:
+            self.skipTest("directory links unavailable: " + str(exc))
+        with self.assertRaises(OSError) as caught:
+            write_text(link / "note.txt", "x", root=link)
+        self.assertIn("symlinked root", str(caught.exception))
+        self.assertEqual(list(real.iterdir()), [])
+
     def test_symlinked_subdir_cannot_escape_root(self):
         # A junction stands in for a symlink where Windows lacks the
         # privilege; both resolve through realpath, which is what the guard

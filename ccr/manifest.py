@@ -8,9 +8,11 @@ import json
 import math
 from pathlib import Path
 
+# The loader reads the enforced value sets straight from ``ccr.constants`` so
+# loading a manifest does not import the finding engine, the renderer or the
+# result providers.
+from . import constants
 from . import findings as findings_mod
-from . import providers as providers_mod
-from . import report as report_mod
 
 MANIFEST_PATH = Path(__file__).resolve().parent / "pipeline.json"
 
@@ -89,7 +91,7 @@ def _validate_agents(data):
         # prefix keeps the canonical layout unambiguous: without it, a bare
         # fixture for an agent called phase_security is indistinguishable from
         # the canonical result of an agent called security.
-        prefix = providers_mod.PHASE_PREFIX
+        prefix = constants.PHASE_PREFIX
         if agent["id"][:len(prefix)].lower() == prefix:
             raise ValueError(
                 "agent id must not start with the reserved prefix "
@@ -169,9 +171,9 @@ def _enum_mismatch(declared, enforced):
 # Enums the code enforces, keyed by manifest field. Adding a value here means
 # changing the constant the loader compares against, not just pipeline.json.
 ENUM_SOURCES = (
-    ("severities", findings_mod.SEVERITIES, "ccr.findings.SEVERITIES"),
-    ("da_verdicts", findings_mod.VERDICTS, "ccr.findings.VERDICTS"),
-    ("health", report_mod.HEALTH_VALUES, "ccr.report.HEALTH_VALUES"),
+    ("severities", constants.SEVERITIES, "ccr.constants.SEVERITIES"),
+    ("da_verdicts", constants.VERDICTS, "ccr.constants.VERDICTS"),
+    ("health", constants.HEALTH_VALUES, "ccr.constants.HEALTH_VALUES"),
 )
 
 
@@ -216,9 +218,9 @@ def _validate_enums(data):
 
 
 # Calibration key -> (exclusive lower bound, inclusive upper bound or None).
-# The ranges live in the engine so a direct caller of set_calibration is held
-# to the same bounds the schema enforces here.
-CALIBRATION_RANGES = findings_mod.CALIBRATION_RANGES
+# The ranges live in ``ccr.constants`` so a direct caller of set_calibration
+# is held to the same bounds the schema enforces here.
+CALIBRATION_RANGES = constants.CALIBRATION_RANGES
 
 
 def _validate_calibration(data):
@@ -316,6 +318,21 @@ def report_name(manifest, agent_id):
 def env_var_names(manifest):
     """Return env var names in manifest order."""
     return [var["name"] for var in manifest["env_vars"]]
+
+
+def env_var_name(manifest, key, fallback):
+    """Return the manifest's name for an env var, matched by stable key.
+
+    The reading code needs one variable (the timeout, the agent roster), and
+    it must read the name the manifest declares: a rename in pipeline.json
+    otherwise changed the docs and the default while ccr kept honouring the
+    old spelling. ``fallback`` keeps an older manifest without ``key`` fields
+    working.
+    """
+    for var in manifest.get("env_vars", []):
+        if var.get("key") == key:
+            return var["name"]
+    return fallback
 
 
 def floor_for(manifest, key):

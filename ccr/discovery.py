@@ -5,9 +5,11 @@ needs and the agent selection that Phase 2 consumes.
 """
 
 import os
-import stat
 from itertools import islice
 from pathlib import Path
+
+from . import fileio
+from . import manifest as manifest_mod
 
 IGNORED_DIRS = frozenset({
     ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv",
@@ -182,18 +184,11 @@ def _process_file(full, rel_root, name, size, state):
 def _is_reparse_stats(info):
     """Return True when stat attributes mark a directory reparse point.
 
-    A file reparse point that is not a symlink is an online-only cloud
-    placeholder: its bytes hydrate when it is read, so it is an ordinary file
-    here. Treating it as a link would hide dependency, database and CI
-    markers that happen to be stored online-only.
+    The rule lives in ``ccr.fileio`` so discovery, cli and fileio answer the
+    same question the same way. Kept under its local name for the tests that
+    exercise it with a hand-built stat result.
     """
-    attrs = getattr(info, "st_file_attributes", 0)
-    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    directory = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0)
-    return bool(
-        reparse and directory
-        and attrs & reparse and attrs & directory
-    )
+    return fileio.is_reparse_stats(info)
 
 
 def _is_reparse_entry(entry):
@@ -201,30 +196,61 @@ def _is_reparse_entry(entry):
     try:
         if entry.is_symlink():
             return True
-        return _is_reparse_stats(entry.stat(follow_symlinks=False))
+        return fileio.is_reparse_stats(entry.stat(follow_symlinks=False))
     except OSError:
         return False
 
 
 def _is_reparse_dir(path):
     """Return True for symlinked or junction directories (loop risk)."""
-    try:
-        if os.path.islink(str(path)):
+    return fileio.is_link_like(path)
+
+
+def _classify_entries(entries):
+    """Split a directory listing into subdirectories and non-directories.
+
+    A link to a directory is a directory to the walk, which the reparse filter
+    then drops; it is never counted as a file.
+    """
+    dirs = []
+    files = []
+    for entry in entries:
+        try:
+            is_dir = entry.is_dir(follow_symlinks=False) or (
+                entry.is_symlink() and entry.is_dir(follow_symlinks=True)
+            )
+        except OSError:
+            is_dir = False
+        if is_dir:
+            dirs.append(entry)
+        else:
+            files.append(entry)
+    return dirs, files
+
+
+def _count_files(files, rel_root, limit, state):
+    """Tally one directory's files into state; True when the cap is reached."""
+    for entry in files:
+        if limit and state["files"] >= limit:
             return True
-        return _is_reparse_stats(os.lstat(str(path)))
-    except OSError:
-        return False
+        try:
+            size = entry.stat(follow_symlinks=True).st_size
+        except OSError:
+            continue
+        _process_file(Path(entry.path), rel_root, entry.name, size, state)
+    return False
+
+
+def _walkable_dirs(entries):
+    """Return the subdirectories the walk may descend into."""
+    return [
+        entry for entry in entries
+        if entry.name not in IGNORED_DIRS and not _is_reparse_entry(entry)
+    ]
 
 
 def _scan_tree(target, limit, state):
     """Walk the target tree into the state dict; report truncation."""
-    truncated = False
-
-    def _fail(exc):
-        raise ValueError(
-            "cannot scan target directory: {} ({})".format(target, exc)
-        )
-
     pending = [target]
     while pending:
         directory = pending.pop()
@@ -232,40 +258,18 @@ def _scan_tree(target, limit, state):
             with os.scandir(str(directory)) as iterator:
                 entries = sorted(iterator, key=lambda entry: entry.name)
         except OSError as exc:
-            _fail(exc)
+            raise ValueError(
+                "cannot scan target directory: {} ({})".format(target, exc)
+            )
         rel_root = directory.relative_to(target)
-        dirs = []
-        files = []
-        for entry in entries:
-            try:
-                # A link to a directory is a directory to the walk, which the
-                # reparse filter then drops; it is never counted as a file.
-                is_dir = entry.is_dir(follow_symlinks=False) or (
-                    entry.is_symlink() and entry.is_dir(follow_symlinks=True)
-                )
-            except OSError:
-                is_dir = False
-            if is_dir:
-                dirs.append(entry)
-            else:
-                files.append(entry)
-        for entry in files:
-            if limit and state["files"] >= limit:
-                truncated = True
-                break
-            try:
-                size = entry.stat(follow_symlinks=True).st_size
-            except OSError:
-                continue
-            _process_file(Path(entry.path), rel_root, entry.name, size, state)
-        if truncated:
-            break
+        dirs, files = _classify_entries(entries)
+        if _count_files(files, rel_root, limit, state):
+            return True
         # Reversed onto the stack so the walk visits sorted siblings in order.
-        for entry in reversed(dirs):
-            if entry.name in IGNORED_DIRS or _is_reparse_entry(entry):
-                continue
-            pending.append(Path(entry.path))
-    return truncated
+        pending.extend(
+            Path(entry.path) for entry in reversed(_walkable_dirs(dirs))
+        )
+    return False
 
 
 def _has_symlinked_component(target, marker):
@@ -532,17 +536,22 @@ def select_agents(manifest, facts, effort="max", override=None):
 def _timeout_sec(manifest, effort):
     """Resolve the agent timeout for the selected effort.
 
-    Full runs honour CODE_REVIEW_TIMEOUT_SEC, falling back to the manifest
-    env-var default. Quick Mode keeps its own manifest timeout.
+    Full runs honour the manifest's timeout variable, falling back to the
+    manifest default. Quick Mode keeps its own manifest timeout. The variable
+    is looked up by its stable key, so renaming it in pipeline.json moves the
+    read with it.
     """
     if effort == "min":
         return int(manifest["thresholds"]["quick_timeout_sec"])
     default = 900
+    name = manifest_mod.env_var_name(
+        manifest, "timeout", "CODE_REVIEW_TIMEOUT_SEC"
+    )
     for var in manifest.get("env_vars", []):
-        if var.get("name") == "CODE_REVIEW_TIMEOUT_SEC":
+        if var.get("name") == name:
             default = var.get("default", default)
             break
-    raw = os.environ.get("CODE_REVIEW_TIMEOUT_SEC", "")
+    raw = os.environ.get(name, "")
     if raw:
         try:
             value = int(raw)

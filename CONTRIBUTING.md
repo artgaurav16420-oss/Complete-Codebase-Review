@@ -98,6 +98,20 @@ git config commit.template .gitmessage
 
 This pre-fills the conventional commit format when you run `git commit`.
 
+### Commit Scope
+
+One concern per commit. Splitting a batch of review findings by target file
+keeps a regression bisectable and revertable. The `commit-hygiene` CI job
+rejects empty commits only: scope is a human judgement, not a machine rule,
+because a checker that guesses from a diff rejects legitimate single-concern
+changes.
+
+### Review Before Merge
+
+A review round, internal or bot-driven, closes on the branch before the PR
+merges. A round that only completes after the merge is fixed on a follow-up
+branch immediately, so `main` never ships code a review has not seen.
+
 ## Documentation Guidelines
 
 - **README changes**: Keep the README concise. Add new features to the

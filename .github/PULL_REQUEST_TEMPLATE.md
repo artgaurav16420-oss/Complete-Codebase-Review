@@ -30,9 +30,11 @@ Describe the tests you ran to verify your changes.
 
 - [ ] My code follows the existing code style of this project
 - [ ] I have added tests that prove my fix is effective or that my feature works
-- [ ] All new and existing tests pass locally (`make test` or equivalent)
+- [ ] `python -m unittest discover -s tests -p "test_*.py"` passes locally
+- [ ] `SKILL.md` or `skills/review/SKILL.md` changed: `python tests/compliance_test.py` and `python tests/review_compliance_test.py` pass
+- [ ] Pipeline, fixtures or manifest changed: `python -m ccr eval` passes and `python tools/generate.py --check` reports no drift
 - [ ] I have updated the documentation (README, help text, or inline docs) if needed
-- [ ] My changes generate no new linting warnings or errors
+- [ ] `python -m py_compile` passes on every changed Python module
 - [ ] I have checked for and removed any debug code, print statements, or TODOs
 - [ ] I have verified this change does not introduce new security concerns
 

@@ -1,25 +1,12 @@
-"""Executable core for the Complete Codebase Review pipeline."""
+"""Executable core for the Complete Codebase Review pipeline.
 
-from pathlib import Path
+Importing the package reads nothing from disk. Loading the manifest pushes its
+calibration into the findings engine, so doing it here reconfigured the engine
+for every leaf import and contradicted the engine's own contract that direct
+callers keep the defaults. The version is the generated literal the CLI prints,
+not a second answer derived from the manifest file.
+"""
 
-_ROOT = Path(__file__).resolve().parent
+from ._version import __version__
 
-
-def load_pipeline():
-    """Return the packaged pipeline manifest as a dict.
-
-    Returns an empty dict when the manifest is unavailable or invalid so that
-    importing ``ccr`` does not fail outside an installed skill tree.
-    """
-    path = _ROOT / "pipeline.json"
-    if not path.exists():
-        return {}
-    from .manifest import load as load_manifest
-    try:
-        return load_manifest(path)
-    except (OSError, ValueError, TypeError, AttributeError, KeyError):
-        return {}
-
-
-_manifest = load_pipeline()
-__version__ = _manifest.get("version", "0.0.0")
+__all__ = ["__version__"]

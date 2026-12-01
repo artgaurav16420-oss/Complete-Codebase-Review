@@ -507,6 +507,20 @@ class TestPlan(unittest.TestCase):
             plan = discovery.plan(self.manifest, DUMMY)
         self.assertEqual(plan["timeout_sec"], 1800)
 
+    def test_timeout_env_var_name_follows_a_manifest_rename(self):
+        # The read is keyed on the manifest's stable key, so renaming the
+        # variable in pipeline.json moves the read with it. Before, ccr kept
+        # honouring the old spelling the code hardcoded.
+        renamed = copy.deepcopy(self.manifest)
+        for var in renamed["env_vars"]:
+            if var.get("key") == "timeout":
+                var["name"] = "CCR_TIMEOUT_RENAMED"
+        with mock.patch.dict(os.environ, {
+                "CODE_REVIEW_TIMEOUT_SEC": "1234",
+                "CCR_TIMEOUT_RENAMED": "4321"}):
+            plan = discovery.plan(renamed, DUMMY)
+        self.assertEqual(plan["timeout_sec"], 4321)
+
     def test_top_dirs_excludes_synthetic_root(self):
         plan = discovery.plan(self.manifest, DUMMY)
         self.assertNotIn(".", plan["facts"]["top_dirs"])

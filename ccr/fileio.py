@@ -5,6 +5,54 @@ project supports 3.9. Route explicit newline writes through `open()`.
 """
 
 import os
+import stat
+
+
+def is_reparse_stats(info):
+    """Return True when lstat attributes mark a directory reparse point.
+
+    A file reparse point that is not a symlink is an online-only cloud
+    placeholder: its bytes hydrate when it is read, so it is an ordinary file
+    here. Treating it as a link would hide dependency, database and CI
+    markers that happen to be stored online-only.
+    """
+    attrs = getattr(info, "st_file_attributes", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    directory = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0)
+    return bool(
+        reparse and directory
+        and attrs & reparse and attrs & directory
+    )
+
+
+def is_link_like(path):
+    """Return True for symlinks and, on Windows, directory reparse points.
+
+    A junction, a volume mount point and a cloud-placeholder folder are links.
+    A file reparse point that is not a symlink (an online-only placeholder) is
+    not: its bytes hydrate on read, so it is safe to open and copy.
+
+    This is the one reparse-point predicate for the ccr package: cli and
+    discovery used to carry separate copies, and a rule that answers "is this
+    a link" must answer it the same way everywhere. install.py keeps its own
+    copy because it ships standalone.
+    """
+    try:
+        if os.path.islink(str(path)):
+            return True
+    except OSError:
+        pass
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        try:
+            if isjunction(str(path)):
+                return True
+        except OSError:
+            pass
+    try:
+        return is_reparse_stats(os.lstat(str(path)))
+    except OSError:
+        return False
 
 
 def _directory_flags():
@@ -157,7 +205,7 @@ def write_text(path, text, newline="\n", root=None):
     rel = None
     if root is not None:
         root = os.fsdecode(os.fspath(root))
-        if os.path.islink(root):
+        if is_link_like(root):
             raise OSError("refusing to write under symlinked root: " + root)
         root_real = os.path.realpath(root)
         root_abs = os.path.abspath(root_real)

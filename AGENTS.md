@@ -61,7 +61,8 @@ Cache dir defaults to `.code-review-cache/`; `ccr-state.json` and
 ## Editing rules
 
 - **Never hand-edit generated blocks** in `SKILL.md`, `README.md`, `help.md`,
-  `orchestrator-rules.md`, `pyproject.toml`'s version, or `install.py.sha256`.
+  `orchestrator-rules.md`, `pyproject.toml`'s version, `ccr/_version.py`, or
+  `install.py.sha256`.
   Edit `ccr/pipeline.json`, run `python tools/generate.py`, commit all files.
   CI runs `--check` and fails on drift. The `<!-- BEGIN/END GENERATED: key -->`
   markers themselves must survive — `generate.py` raises on a missing marker.
@@ -169,4 +170,5 @@ Cache dir defaults to `.code-review-cache/`; `ccr-state.json` and
 - CI (pinned actions, drift check, eval, coverage floor): `.github/workflows/ci.yml`
 - Release (sdist/wheel, checksums, provenance): `.github/workflows/release.yml`
 - Design rationale: `ADRs/` (agent split, DA workflow, plain-Python tests,
-  5-phase pipeline, executable core, fileio containment, calibration policy)
+  5-phase pipeline, executable core, fileio containment, calibration policy,
+  state lock, installer staged swap, credential-name filter)

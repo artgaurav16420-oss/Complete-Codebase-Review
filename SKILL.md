@@ -67,7 +67,7 @@ Outputs from specialist agents and synthesis are cached in `$RESOLVED_CACHE_DIR`
 ## ⚡ Quick Mode
 
 To run a fast, surface-level assessment, set `CODE_REVIEW_EFFORT=min`. In this mode:
-- Timeouts drop to 120 seconds (`CODE_REVIEW_TIMEOUT_SEC=120`).
+- Timeouts drop to the manifest's Quick Mode value: `ccr plan` reports `timeout_sec` 120. The orchestrator waits with `${CODE_REVIEW_TIMEOUT_SEC:-900}`, so export `CODE_REVIEW_TIMEOUT_SEC=120` for the same wall time. Setting `CODE_REVIEW_EFFORT=min` alone leaves the per-agent wait at 900.
 - Only a core subset of 3 agents will run (e.g., Security, Code Quality, Architecture).
 - The codebase is sampled (approximately 10% limit). Selection order: entry points
   (main files, CLI entry points, API routes), then highest-churn files (by git

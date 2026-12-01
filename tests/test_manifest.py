@@ -1,10 +1,14 @@
 """Tests for ccr.manifest: loading, validation, and helpers."""
 
 import copy
+import importlib
 import json
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from ccr import manifest as manifest_mod
 
@@ -65,6 +69,24 @@ class TestManifestLoad(unittest.TestCase):
         self.assertEqual(findings_mod.QUICK_WIN_CAP_HOURS,
                          calibration["quick_win_cap_hours"])
 
+    def test_loading_the_manifest_does_not_import_renderer_or_providers(self):
+        # The loader validates the manifest and pushes its settings into the
+        # finding engine. It used to import the renderer and the providers
+        # too, dragging the whole package into every caller that only wanted
+        # the manifest. The enforced value sets live in ccr.constants now.
+        code = (
+            "import sys, ccr.manifest as m\n"
+            "m.load()\n"
+            "print(int('ccr.report' in sys.modules),"
+            " int('ccr.providers' in sys.modules))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(ROOT),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "0 0")
+
     def test_version_matches_pyproject(self):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         version = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text).group(1)
@@ -74,6 +96,30 @@ class TestManifestLoad(unittest.TestCase):
         text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         version = re.search(r"(?m)^version:\s*(\S+)", text).group(1)
         self.assertEqual(self.manifest["version"], version)
+
+
+class TestPackageImport(unittest.TestCase):
+    """Importing the package must not read or apply the manifest."""
+
+    def test_import_does_not_load_the_manifest(self):
+        # ccr/__init__ used to load pipeline.json at import time, and that
+        # load pushed the calibration into the findings engine's thread-local
+        # settings, so importing any leaf module reconfigured the engine.
+        import ccr
+
+        with mock.patch.object(
+                manifest_mod, "load",
+                side_effect=AssertionError("manifest loaded at import")):
+            importlib.reload(ccr)
+        self.assertTrue(ccr.__version__)
+
+    def test_version_is_the_generated_literal(self):
+        # One version source: the literal tools/generate.py writes, not a
+        # second answer derived from the manifest file.
+        import ccr
+        from ccr import _version
+
+        self.assertEqual(ccr.__version__, _version.__version__)
 
 
 class TestManifestValidation(unittest.TestCase):

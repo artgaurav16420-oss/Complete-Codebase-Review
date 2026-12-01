@@ -8,6 +8,8 @@ import math
 import re
 import unicodedata
 
+from .constants import HEALTH_VALUES
+
 
 # The joiners are format characters too, but they carry meaning: ZWJ holds
 # an emoji sequence together and ZWNJ keeps a word apart in the scripts that
@@ -16,16 +18,24 @@ _KEPT_FORMAT = frozenset("\u200c\u200d")
 
 
 def _strip_format(text):
-    """Drop Unicode format characters (bidi overrides, isolates, spaces).
+    """Drop Unicode format and control characters.
 
-    They render as nothing, so a finding lifted from an untrusted result can
-    reorder the rest of the line it sits in without looking different. The
-    two joiners are the exception: they carry meaning, so they stay.
+    Format characters render as nothing, so a finding lifted from an untrusted
+    result can reorder the rest of the line it sits in without looking
+    different. Control characters are worse: ESC and BEL reach the terminal
+    through ``ccr synthesize`` stdout and drive ANSI sequences (window title,
+    screen clear, OSC 52 clipboard write). The two joiners are the exception:
+    they carry meaning, so they stay.
     """
-    return "".join(
-        char for char in text
-        if unicodedata.category(char) != "Cf" or char in _KEPT_FORMAT
-    )
+    return "".join(char for char in text if _is_visible_char(char))
+
+
+def _is_visible_char(char):
+    """True for characters that cannot reorder text or drive a terminal."""
+    category = unicodedata.category(char)
+    if category == "Cc":
+        return False
+    return category != "Cf" or char in _KEPT_FORMAT
 
 
 def _fmt_number(value):
@@ -104,10 +114,14 @@ def _cell(text):
 
 def _escape_cell(text):
     """Escape one cell's HTML, pipes and line breaks, without defanging URLs."""
-    cleaned = _strip_format(str(text)).replace("|", "/")
-    collapsed = " ".join(cleaned.splitlines()).strip()
+    # Collapse the separators before the control-character filter runs: that
+    # filter drops the line and field separators too, so a finding that
+    # wrapped a line would otherwise be glued to the next word instead of
+    # spaced. A tab is not a splitline, so it becomes a space here.
+    collapsed = " ".join(str(text).splitlines()).replace("\t", " ")
+    cleaned = _strip_format(collapsed).replace("|", "/").strip()
     return (
-        collapsed
+        cleaned
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
@@ -115,12 +129,25 @@ def _escape_cell(text):
     )
 
 
+def _count(value):
+    """Render a count as a plain integer, refusing anything else.
+
+    The size facts travel through ``ccr-state.json``, which sits in the cache
+    directory and is not trusted input: a string there would otherwise be
+    interpolated into the Executive Summary table and could close the table or
+    inject Markdown of its own.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return "0"
+    return str(value)
+
+
 def _executive_summary(model):
     """Render the Executive Summary section."""
     size = model.get("codebase_size") or {}
-    files = size.get("files", 0)
-    languages = size.get("languages", 0)
-    modules = size.get("modules", 0)
+    files = _count(size.get("files", 0))
+    languages = _count(size.get("languages", 0))
+    modules = _count(size.get("modules", 0))
     priority = ", ".join(_cell(name) for name in model["priority_areas"])
     if not priority:
         priority = "none"
@@ -379,7 +406,7 @@ def _section_text(md, header):
     return "\n".join(lines[start:end])
 
 
-HEALTH_VALUES = ("GREEN", "YELLOW", "RED")
+from .constants import HEALTH_VALUES
 
 
 def _check_sections(md, errors):

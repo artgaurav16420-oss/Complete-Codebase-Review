@@ -19,10 +19,11 @@ python tools/generate.py --check   # CI mode
 
 | Module | Responsibility |
 |--------|----------------|
-| `ccr` (`__init__.py`) | Package version from `pipeline.json`; `load_pipeline()` returns the manifest or `{}` |
+| `ccr` (`__init__.py`) | Package version only; importing it reads nothing from disk and does not load the manifest |
 | `ccr._version` | Generated `__version__` from `pipeline.json`; lets `ccr --version` run without loading the manifest |
 | `ccr.__main__` | `python -m ccr` entry point into `ccr.cli.main` |
 | `ccr.manifest` | Load and validate `pipeline.json` |
+| `ccr.constants` | Severity/verdict/health enums, calibration ranges and the `phase_` prefix; imports nothing from the package, so the loader does not pull in the engine, renderer or providers |
 | `ccr.discovery` | Deterministic file/tooling scan; agent selection (override > Quick Mode > dimensions) |
 | `ccr.state` | Atomic `ccr-state.json`; phase gates, agent accounting, resume drift detection |
 | `ccr.findings` | Severity/verdict normalization, mechanical DA rejection, dedup, roadmap, aggregation |
@@ -123,8 +124,7 @@ All return values are plain dicts/lists unless stated otherwise.
 
 | Function | Signature | Returns |
 |----------|-----------|---------|
-| `load_pipeline` | `load_pipeline()` | Packaged manifest dict; `{}` when the manifest is missing or invalid |
-| `_version.__version__` | generated constant | Version string from `pipeline.json`; imported by `cli` before dispatch |
+| `_version.__version__` | generated constant | Version string from `pipeline.json`; re-exported as `ccr.__version__`, imported by `cli` before dispatch |
 
 ### `ccr.manifest`
 
