@@ -173,6 +173,18 @@ class TestBuildBackendFloor(unittest.TestCase):
 EXACT_PIN = re.compile(r"[A-Za-z0-9._-]+==[0-9]+(?:\.[0-9]+)*")
 
 
+def toml_strings(text):
+    """Return the string literals in a TOML array, either quote style.
+
+    Reading only double-quoted strings would skip a requirement written
+    with single quotes, which TOML also allows, and an unpinned one
+    written that way would pass the pin check unseen.
+    """
+    return [
+        value for _quote, value in re.findall(r"""(["'])(.+?)\1""", text)
+    ]
+
+
 class TestBuildExtraPins(unittest.TestCase):
     """Every package the publishing job installs is exact-pinned.
 
@@ -185,7 +197,7 @@ class TestBuildExtraPins(unittest.TestCase):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         block = re.search(r"(?ms)^build\s*=\s*\[(.*?)^\]", text)
         self.assertIsNotNone(block, "no build extra")
-        requirements = re.findall(r'"([^"]+)"', block.group(1))
+        requirements = toml_strings(block.group(1))
         self.assertTrue(requirements, "build extra is empty")
         for requirement in requirements:
             name = re.split(r"[\s;]", requirement.strip())[0]
@@ -201,6 +213,12 @@ class TestBuildExtraPins(unittest.TestCase):
             self.assertIsNone(
                 EXACT_PIN.fullmatch(name), name + " was accepted as a pin"
             )
+
+    def test_single_quoted_requirements_are_read(self):
+        block = "'requests>=2',\n    'build==1.2.3'"
+        self.assertEqual(
+            toml_strings(block), ["requests>=2", "build==1.2.3"]
+        )
 
 
 class TestReleaseMatrixParity(unittest.TestCase):
@@ -256,7 +274,14 @@ class TestReleaseTagFetchIsAuthenticated(unittest.TestCase):
         job = match.group(0)
         self.assertIn("persist-credentials: false", job)
         self.assertRegex(job, r"GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}")
-        self.assertIn("x-access-token:", job)
+        # The token has to be in the fetch URL itself, not merely named
+        # somewhere in the job: a credential that the fetch does not use
+        # authenticates nothing.
+        self.assertIn(
+            '"https://x-access-token:${GH_TOKEN}@github.com/'
+            '${GITHUB_REPOSITORY}.git"',
+            job,
+        )
 
 
 if __name__ == "__main__":
