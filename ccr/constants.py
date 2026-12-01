@@ -2,8 +2,10 @@
 
 The manifest loader validates the enum lists in ``pipeline.json``, and the
 finding engine, the renderer and the result providers enforce them. Holding
-the values here lets ``manifest`` load a manifest without importing the
-engine, the renderer or the providers. Each owner re-exports its constant, so
+the values here means the loader validates them without importing the owner
+of each set. The loader still imports the finding engine to install the
+calibration and the security agent id, so this module keeps the value sets
+shared, not the import graph acyclic. Each owner re-exports its constant, so
 the module that enforces a value stays the natural place to read it from.
 """
 

@@ -371,6 +371,18 @@ class TestAgents(unittest.TestCase):
         self.assertEqual(self.state.data["completed_count"], 1)
         self.assertEqual(self.state.completion_ratio(), 1.0)
 
+    def test_a_subset_synthesis_dedupes_an_earlier_duplicate(self):
+        # The narrowed path carries the buckets forward for unselected ids,
+        # so a duplicate already in the file survives it. completion_ratio
+        # deduplicates, so completed_count must report the same number.
+        self.state.data["agents_completed"] = ["security", "security"]
+        self.state.record_agents(["architecture"], roster=["architecture"])
+        self.assertEqual(
+            self.state.data["agents_completed"], ["security", "architecture"]
+        )
+        self.assertEqual(self.state.data["completed_count"], 2)
+        self.assertAlmostEqual(self.state.completion_ratio(), 2 / 3)
+
     def test_record_agents_leaves_an_unknown_roster_alone(self):
         # An empty roster is unknown, not zero: completion_ratio falls back to
         # total_agents there, and rewriting the buckets from a roster that

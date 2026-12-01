@@ -36,7 +36,7 @@ To run a rapid, surface-level assessment, use Quick Mode by exporting `CODE_REVI
 
 ## 🔒 Read-Only Guarantee
 
-Phases 1 through 3 of this skill are strictly **read-only**. The agents will not alter your source code, configuration, or structural directories. Only Phase 4 generates code fixes, and it applies them ONLY if you explicitly approve individual tasks.
+Phases 1 through 3 of this skill are strictly **read-only**. The agents will not alter your source code, configuration, or structural directories. Only Phase 4 generates code fixes from the review, and it applies them only after you approve individual tasks. Phase 5b then corrects those same fixes without a second approval, as described next.
 
 **Phase 5 (Independent Review & Test):** After Phase 4 fixes are applied, Phase 5 audits all changes, applies its own corrections to those fixes in Phase 5b without a second approval, and runs the full project test suite to ensure nothing was broken before finalizing.
 

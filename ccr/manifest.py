@@ -8,9 +8,9 @@ import json
 import math
 from pathlib import Path
 
-# The loader reads the enforced value sets straight from ``ccr.constants`` so
-# loading a manifest does not import the finding engine, the renderer or the
-# result providers.
+# The enforced value sets come from ``ccr.constants``, so validating them
+# needs no import per owner. ``findings`` is imported for the calibration and
+# security-agent settings applied at the end of a load, not for the sets.
 from . import constants
 from . import findings as findings_mod
 

@@ -5,6 +5,7 @@ line removes the gate while the suite stays green. These tests read the config
 and the workflows and assert the rules the project relies on.
 """
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -12,7 +13,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 
-STEP_NAME = re.compile(r"^\s+- name: (.+)$")
+STEP_START = re.compile(r"(?m)^      - ")
+
+
+def step_blocks(text):
+    """Return the text of each workflow step, split at its list marker."""
+    starts = [match.start() for match in STEP_START.finditer(text)]
+    starts.append(len(text))
+    return [text[first:last] for first, last in zip(starts, starts[1:])]
 
 
 def workflow_jobs(text):
@@ -62,11 +70,47 @@ class TestTotalCoverageGate(unittest.TestCase):
     def test_ci_runs_the_coverage_report_that_enforces_it(self):
         # Match the step's run line, not the words anywhere in the file: a
         # comment or a no-op echo carrying "coverage report" would satisfy
-        # a substring check while the gate never ran.
+        # a substring check while the gate never ran. A disabled or
+        # tolerated step is the same as a deleted one, so the step itself
+        # must not carry a skip either.
         text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
-        self.assertRegex(
-            text, r"(?m)^\s+run:\s*python -m coverage report\s*$"
+        steps = [
+            block for block in step_blocks(text)
+            if re.search(
+                r"(?m)^\s+run:\s*python -m coverage report\s*$", block
+            )
+        ]
+        self.assertEqual(len(steps), 1, "coverage report step not unique")
+        step = steps[0]
+        self.assertNotRegex(step, r"(?m)^\s+if:\s*false\s*$")
+        self.assertNotRegex(step, r"(?m)^\s+continue-on-error:\s*true\s*$")
+
+
+ENV_LITERAL = re.compile(r"\$\{(CODE_REVIEW_[A-Z0-9_]+)(?::-[^}]*)?\}")
+LITERAL_DOCS = (
+    "SKILL.md", "orchestrator-rules.md", "help.md", "AGENTS.md",
+)
+
+
+class TestShippedEnvLiterals(unittest.TestCase):
+    """Every ${CODE_REVIEW_...} in a shipped doc names a manifest variable.
+
+    `ccr plan` follows the manifest when a variable is renamed, but a prompt
+    can only carry a literal. A rename that left the literal behind would
+    read the wrong variable and wait on its default, so the drift fails here.
+    """
+
+    def test_every_literal_names_a_manifest_variable(self):
+        manifest = json.loads(
+            (ROOT / "ccr" / "pipeline.json").read_text(encoding="utf-8")
         )
+        names = {entry["name"] for entry in manifest["env_vars"]}
+        for filename in LITERAL_DOCS:
+            text = (ROOT / filename).read_text(encoding="utf-8")
+            unknown = sorted(set(ENV_LITERAL.findall(text)) - names)
+            self.assertEqual(
+                unknown, [], filename + " names an undeclared env var"
+            )
 
 
 class TestMainPushIsNeverReplaced(unittest.TestCase):
