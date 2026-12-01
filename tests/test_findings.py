@@ -88,9 +88,11 @@ class TestReviewFindings(unittest.TestCase):
         # A directory name can carry a weasel phrase. The anchor is a
         # location, not a claim: scanning it demoted a CONFIRMED CRITICAL to
         # QUESTIONABLE, which is outside ROADMAP_VERDICTS, so the finding was
-        # dropped from the roadmap and from tech debt.
+        # dropped from the roadmap and from tech debt. The phrase is spelled
+        # with a space so it matches WEASEL_PATTERNS: "could_potentially"
+        # has no word boundary before "potentially" and never matched.
         anchored = (
-            "[src/could_potentially/app.py:7] — session token is "
+            "[src/could potentially/app.py:7] — session token is "
             "logged → any reader gets the token"
         )
         kept, rejected = f.review_findings([

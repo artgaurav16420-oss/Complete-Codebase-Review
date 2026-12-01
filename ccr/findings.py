@@ -143,9 +143,9 @@ def weasel_hits_outside_anchor(text):
     """Return weasel phrases in the flaw and failure-mode text only.
 
     The anchor is ``[path/file.py:42]``, and a path or directory name can
-    contain a weasel phrase (``could_potentially``, ``in_most_cases``). The
-    anchor is a location, not a claim, so scanning it demoted a CONFIRMED
-    CRITICAL to QUESTIONABLE and dropped it from the roadmap.
+    contain a weasel phrase (``could potentially/``, ``in most cases/``).
+    The anchor is a location, not a claim, so scanning it demoted a
+    CONFIRMED CRITICAL to QUESTIONABLE and dropped it from the roadmap.
     """
     match = _ANCHOR_PREFIX_RE.match(text)
     return weasel_hits(text[match.end():] if match else text)

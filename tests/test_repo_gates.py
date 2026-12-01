@@ -81,6 +81,34 @@ class TestMainPushIsNeverReplaced(unittest.TestCase):
         )
 
 
+SETUPTOOLS_PIN = re.compile(r"setuptools==([0-9][0-9.]*)")
+FLOOR = (83, 0, 0)
+
+
+def setuptools_floor_failures(requires):
+    """Return 3.10+ pins below the CVE-2026-59890 floor.
+
+    The 3.9 pin is exempt: 83.0.0 is the first fixed release and it needs
+    Python 3.10, so that floor keeps the last release that installs there.
+    Each pin is checked against its own marker: a max() across the list
+    still passes when a swapped pair puts the fixed pin on 3.9 and the
+    vulnerable one on 3.10+.
+    """
+    failures = []
+    for line in requires.splitlines():
+        match = SETUPTOOLS_PIN.search(line)
+        if not match:
+            continue
+        marker = line.split(";", 1)[1] if ";" in line else ""
+        if re.search(r"<\s*['\"]?3\.10", marker):
+            continue
+        version = match.group(1)
+        parsed = tuple(int(part) for part in version.strip(".").split("."))
+        if parsed < FLOOR:
+            failures.append(version)
+    return failures
+
+
 class TestBuildBackendFloor(unittest.TestCase):
     """The CVE floor in [build-system] must be a rule, not a comment."""
 
@@ -90,13 +118,21 @@ class TestBuildBackendFloor(unittest.TestCase):
             r"(?ms)^\[build-system\].*?^requires\s*=\s*\[(.*?)^\]", text
         )
         self.assertIsNotNone(block, "no [build-system] requires list")
-        pins = re.findall(
-            r"setuptools==([0-9][0-9.]*)", block.group(1)
+        self.assertTrue(
+            SETUPTOOLS_PIN.search(block.group(1)),
+            "no exact setuptools pin in [build-system]",
         )
-        self.assertTrue(pins, "no exact setuptools pin in [build-system]")
-        versions = [tuple(int(part) for part in pin.split(".")) for pin in pins]
-        # CVE-2026-59890 is fixed in 83.0.0, the floor the range used to state.
-        self.assertGreaterEqual(max(versions), (83, 0, 0))
+        self.assertEqual(setuptools_floor_failures(block.group(1)), [])
+
+    def test_a_swapped_pair_is_caught(self):
+        swapped = (
+            "\"setuptools==84.2.1; python_version < '3.10'\",\n"
+            "    \"setuptools==78.1.1; python_version >= '3.10'\""
+        )
+        self.assertEqual(setuptools_floor_failures(swapped), ["78.1.1"])
+
+
+EXACT_PIN = re.compile(r"[A-Za-z0-9._-]+==[0-9]+(?:\.[0-9]+)*")
 
 
 class TestBuildExtraPins(unittest.TestCase):
@@ -115,9 +151,17 @@ class TestBuildExtraPins(unittest.TestCase):
         self.assertTrue(requirements, "build extra is empty")
         for requirement in requirements:
             name = re.split(r"[\s;]", requirement.strip())[0]
-            self.assertRegex(
-                name, r"^[A-Za-z0-9._-]+==[0-9]",
+            # fullmatch, not a prefix: `build==1.*` and `build==1.2,<2`
+            # both start with an exact version and would slip past search.
+            self.assertIsNotNone(
+                EXACT_PIN.fullmatch(name),
                 requirement + " is not exact-pinned",
+            )
+
+    def test_wildcard_and_compound_specifiers_are_rejected(self):
+        for name in ("build==1.*", "build==1.2.3,<2", "build>=1.2.3"):
+            self.assertIsNone(
+                EXACT_PIN.fullmatch(name), name + " was accepted as a pin"
             )
 
 

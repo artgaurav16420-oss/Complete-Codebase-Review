@@ -34,7 +34,7 @@ Describe the tests you ran to verify your changes.
 - [ ] `SKILL.md` or `skills/review/SKILL.md` changed: `python tests/compliance_test.py` and `python tests/review_compliance_test.py` pass
 - [ ] Pipeline, fixtures or manifest changed: `python -m ccr eval` passes and `python tools/generate.py --check` reports no drift
 - [ ] I have updated the documentation (README, help text, or inline docs) if needed
-- [ ] `python -m py_compile` passes on every changed Python module
+- [ ] `python -m compileall -q ccr install.py tests tools` passes
 - [ ] I have checked for and removed any debug code, print statements, or TODOs
 - [ ] I have verified this change does not introduce new security concerns
 

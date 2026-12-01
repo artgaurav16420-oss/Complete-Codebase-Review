@@ -235,6 +235,23 @@ class TestManifestValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             manifest_mod.validate(data)
 
+    def test_non_string_env_var_field(self):
+        # The timeout reader passes this name to os.environ.get, which
+        # raises TypeError on a non-string key. The manifest load must
+        # reject it instead of planning dying later.
+        data = self._broken()
+        data["env_vars"][0]["name"] = 123
+        with self.assertRaises(ValueError) as ctx:
+            manifest_mod.validate(data)
+        self.assertIn("not a string", str(ctx.exception))
+
+    def test_empty_env_var_name(self):
+        data = self._broken()
+        data["env_vars"][0]["name"] = ""
+        with self.assertRaises(ValueError) as ctx:
+            manifest_mod.validate(data)
+        self.assertIn("name is empty", str(ctx.exception))
+
     def test_threshold_out_of_range(self):
         data = self._broken()
         data["thresholds"]["full_completion"] = 1.5

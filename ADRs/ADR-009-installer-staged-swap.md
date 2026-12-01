@@ -64,7 +64,12 @@ installing into the source directory itself is refused.
 ## Consequences
 
 - Every failure path leaves either the previous install or the new one in
-  place, never neither.
+  place. The exception is a double rename failure: if the swap and the
+  restore both fail, the previous tree stays parked under `.old-*` and
+  nothing is installed at the destination. The backup is not deleted, so
+  it can be moved back by hand, and a later run's sweep removes it once it
+  has been unlocked past the age limit. The code logs no warning for this
+  path, so the parked name is the only record.
 - Scratch trees can outlive a crash by up to an hour; the next run removes
   them.
 - Refreshing the mtime is not free, but it is one `utime` per file and per
