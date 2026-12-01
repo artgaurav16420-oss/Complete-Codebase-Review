@@ -29,7 +29,12 @@ def workflow_jobs(text):
 
 
 def _matrix(block):
-    """Return (os list, python list, exclude pairs) from a job block."""
+    """Return (os list, python list, exclude pairs) from a job block.
+
+    A missing os or python list returns None, not "": two workflows that
+    both stopped declaring their matrix would otherwise compare equal and
+    the parity check would pass while matrix coverage silently shrank.
+    """
     oses = re.search(r"(?m)^\s+os:\s*\[(.*?)\]\s*$", block)
     pythons = re.search(
         r"(?m)^\s+python-version:\s*\[(.*?)\]\s*$", block
@@ -39,8 +44,8 @@ def _matrix(block):
         block,
     )
     return (
-        oses.group(1) if oses else "",
-        pythons.group(1) if pythons else "",
+        oses.group(1) if oses else None,
+        pythons.group(1) if pythons else None,
         tuple(pairs),
     )
 
@@ -55,8 +60,13 @@ class TestTotalCoverageGate(unittest.TestCase):
         self.assertEqual(int(match.group(1)), 85)
 
     def test_ci_runs_the_coverage_report_that_enforces_it(self):
+        # Match the step's run line, not the words anywhere in the file: a
+        # comment or a no-op echo carrying "coverage report" would satisfy
+        # a substring check while the gate never ran.
         text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
-        self.assertIn("coverage report", text)
+        self.assertRegex(
+            text, r"(?m)^\s+run:\s*python -m coverage report\s*$"
+        )
 
 
 class TestMainPushIsNeverReplaced(unittest.TestCase):
@@ -176,7 +186,18 @@ class TestReleaseMatrixParity(unittest.TestCase):
         text = (WORKFLOWS / filename).read_text(encoding="utf-8")
         jobs = dict(workflow_jobs(text))
         self.assertIn(job_name, jobs, "no " + job_name + " job")
-        return _matrix(jobs[job_name])
+        matrix = _matrix(jobs[job_name])
+        self.assertIsNotNone(matrix[0], "no os list in " + filename)
+        self.assertIsNotNone(
+            matrix[1], "no python-version list in " + filename
+        )
+        return matrix
+
+    def test_missing_matrix_fields_are_not_parity(self):
+        block = "    runs-on: ubuntu-latest\n"
+        oses, pythons, _pairs = _matrix(block)
+        self.assertIsNone(oses)
+        self.assertIsNone(pythons)
 
     def test_os_list_matches(self):
         ci = self._matrix_for("ci.yml", "test")

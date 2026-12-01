@@ -260,16 +260,23 @@ def _result_paths(root):
     return canonical + bare
 
 
-def _scan_results(root):
+def _scan_results(root, names=None):
     """List a directory once and parse each result candidate once.
 
     Returns (path, data, error) for every entry ``_result_paths`` accepts, in
     the same order, so canonical names come first. Discovery, the finder and
     the loader all consume this: before, each of them listed the directory
     again and a candidate could be parsed three times in one pass.
+
+    ``names`` limits the parse to files whose stem is one of the ids the
+    caller asked for. Without it every ``.json`` is read, so a large
+    unrelated cache artifact (the state, a baseline) is parsed in full
+    before its name can disqualify it.
     """
     return [
-        (path,) + _read_json(path) for path in _result_paths(root)
+        (path,) + _read_json(path)
+        for path in _result_paths(root)
+        if names is None or agent_id_from_name(path) in names
     ]
 
 
@@ -310,7 +317,7 @@ def discover_results(out_dir, known=None):
     """
     found = []
     seen = set()
-    for path, data, error in _scan_results(out_dir):
+    for path, data, error in _scan_results(out_dir, known):
         agent_id = agent_id_from_name(path)
         if agent_id is None or agent_id in seen:
             continue
@@ -345,7 +352,9 @@ def find_result(out_dir, agent_id):
     findings into the report. The canonical name is no exception — a report
     saved as phase_<id>.json is that report, not the agent's result.
     """
-    entry = _first_result_entry(_scan_results(out_dir), agent_id)
+    entry = _first_result_entry(
+        _scan_results(out_dir, {agent_id}), agent_id
+    )
     return entry[0] if entry is not None else None
 
 
@@ -426,7 +435,10 @@ def load_results(out_dir, agent_ids, required=True):
     Raises:
         FileNotFoundError: If required results are missing.
     """
-    entries = _scan_results(out_dir)
+    # Materialise once: a caller may hand in a generator, and the scan set
+    # below would otherwise consume it before the loop reads it.
+    agent_ids = list(agent_ids)
+    entries = _scan_results(out_dir, set(agent_ids))
     results = {}
     missing = []
     for agent_id in agent_ids:
@@ -463,7 +475,9 @@ class RecordedProvider:
 
     def get(self, agent_id):
         """Return the recorded result for an agent."""
-        entry = _first_result_entry(_scan_results(self.dir), agent_id)
+        entry = _first_result_entry(
+            _scan_results(self.dir, {agent_id}), agent_id
+        )
         if entry is None:
             # The finder is the one place that decides what an agent's file
             # is. Loading the bare name here anyway would read a file the

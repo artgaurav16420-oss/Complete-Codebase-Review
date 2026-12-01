@@ -332,6 +332,25 @@ class TestResultDiscovery(unittest.TestCase):
         found = providers.discover_results(self.dir)
         self.assertEqual([agent_id for agent_id, _ in found], ["security"])
 
+    def test_loading_parses_only_the_names_it_was_asked_for(self):
+        # The state and baseline sit beside the results and end in .json. An
+        # unrelated artifact must not be read in full before its name
+        # disqualifies it.
+        self._write("phase_security.json", {"findings": [], "score": 9})
+        self._write("ccr-state.json", {"agents_planned": []})
+        self._write("previous.json", {"large": "padding"})
+        parsed = []
+        original = providers._read_json
+
+        def spy(path):
+            parsed.append(Path(path).name)
+            return original(path)
+
+        with mock.patch.object(providers, "_read_json", spy):
+            results = providers.load_results(self.dir, ["security"])
+        self.assertEqual(list(results), ["security"])
+        self.assertEqual(parsed, ["phase_security.json"])
+
     def test_malformed_canonical_result_is_discovered_not_skipped(self):
         # validate-results must be able to name a broken result instead of
         # calling it missing.

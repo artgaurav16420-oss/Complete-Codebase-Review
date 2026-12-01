@@ -312,6 +312,15 @@ class TestAgents(unittest.TestCase):
         )
         self.assertEqual(self.state.data["completed_count"], 1)
 
+    def test_a_repeated_roster_id_is_counted_once(self):
+        # A hand-written state or a repeated --agents entry can list an id
+        # twice. completion_ratio dedupes, so completed_count must too.
+        self.state.data["agents_planned"] = ["security", "security"]
+        self.state.record_agents(["security"])
+        self.assertEqual(self.state.data["agents_completed"], ["security"])
+        self.assertEqual(self.state.data["completed_count"], 1)
+        self.assertEqual(self.state.completion_ratio(), 1.0)
+
     def test_record_agents_leaves_an_unknown_roster_alone(self):
         # An empty roster is unknown, not zero: completion_ratio falls back to
         # total_agents there, and rewriting the buckets from a roster that

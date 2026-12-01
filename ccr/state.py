@@ -293,7 +293,11 @@ class State:
         that names nothing would erase the completions that fallback
         reports and report a finished run as 0%.
         """
-        planned = self.data["agents_planned"] or []
+        # A roster can repeat an id (a hand-written state or a repeated
+        # --agents entry). completion_ratio counts distinct agents, so the
+        # buckets must too, or completed_count reports more progress than
+        # the ratio does.
+        planned = list(dict.fromkeys(self.data["agents_planned"] or []))
         if not planned:
             return
         ingested = set(agent_ids)
