@@ -1256,6 +1256,26 @@ class TestPersistReviewCounter(unittest.TestCase):
         # The review did reach the user, so its count still moves.
         self.assertEqual(saved_data["re_review_count"], 3)
 
+    def test_a_subset_synthesis_does_not_fail_the_agents_it_did_not_cover(self):
+        # synthesize --agents names the part of the roster this run covers.
+        # Crediting it against the state's full plan marked the rest failed
+        # even though their results were on disk, which rewinds resume and
+        # misstates the ratio.
+        roster = ["security", "architecture", "documentation"]
+        data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        data["agents_planned"] = roster
+        data["run_token"] = "run-1"
+        self.state_path.write_text(json.dumps(data), encoding="utf-8")
+        cached = cli.state.State.load(self.state_path)
+        saved = cli._persist_review_counter(
+            cached, "sig-subset", str(TARGET), ["security"], "run-1",
+            ["security"])
+        self.assertTrue(saved)
+        saved_data = cli.state.State.load(self.state_path).data
+        self.assertEqual(saved_data["agents_completed"], ["security"])
+        self.assertEqual(saved_data["agents_failed"], [])
+        self.assertEqual(saved_data["completed_count"], 1)
+
     def test_a_concurrent_record_does_not_count_the_same_review_twice(self):
         # A `record` for the same target creates a new state. The signature
         # names the payload of the last synthesis for that target, so it

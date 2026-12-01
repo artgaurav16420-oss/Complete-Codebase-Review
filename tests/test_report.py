@@ -294,6 +294,14 @@ class TestMarkdown(unittest.TestCase):
             "safe]0;titletext",
         )
 
+    def test_report_cells_drop_unpaired_surrogates(self):
+        # json.load accepts "\ud800" as a lone surrogate. Its category is Cs,
+        # not Cc or Cf, so the old filter kept it and writing the Markdown as
+        # UTF-8 raised UnicodeEncodeError.
+        cleaned = report_mod._strip_format("safe\ud800text")
+        self.assertEqual(cleaned, "safetext")
+        cleaned.encode("utf-8")
+
     def test_executive_summary_refuses_non_integer_size_facts(self):
         # The size facts come from the cache's ccr-state.json, which is not
         # trusted input: a string there must not close the table or inject

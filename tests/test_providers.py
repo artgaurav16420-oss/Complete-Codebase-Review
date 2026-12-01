@@ -392,6 +392,20 @@ class TestResultDiscovery(unittest.TestCase):
         self._write("security.json", {"report": {"findings": []}})
         self.assertIsNone(providers.find_result(self.dir, "security"))
 
+    def test_a_document_shaped_result_is_rejected_by_the_loader(self):
+        # Discovery skips a file that carries a document key and no
+        # result-identity key, so the loader must refuse the same bytes:
+        # accepting them let validation pass what the scan had skipped, and
+        # synthesis then reported a document as an agent result.
+        self._write(
+            "security.json", {"findings": [], "overall_health": "GREEN"}
+        )
+        path = self.dir / "security.json"
+        with self.assertRaises(ValueError) as ctx:
+            providers.load_result(path, "security")
+        self.assertIn("pipeline document", str(ctx.exception))
+        self.assertIn("security.json", str(ctx.exception))
+
     def test_a_bare_result_with_an_extra_field_is_found(self):
         # load_result accepts a result that carries more than the three
         # documented keys, so the finder must not hide it: the agent would

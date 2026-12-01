@@ -142,7 +142,7 @@ def _validate_base_agents(data, agent_ids):
 
 
 def _validate_env_vars(data):
-    """Check env-var names are unique, string-valued and fully specified."""
+    """Check env-var names and keys are unique, strings and specified."""
     for var in data["env_vars"]:
         for field in ("name", "default", "description"):
             if field not in var:
@@ -151,11 +151,18 @@ def _validate_env_vars(data):
             # pass planning and then raise a TypeError at read time.
             if not isinstance(var[field], str):
                 raise ValueError("env var field is not a string: " + field)
+        if "key" in var and not isinstance(var["key"], str):
+            raise ValueError("env var field is not a string: key")
         if not var["name"]:
             raise ValueError("env var name is empty")
     var_names = [v["name"] for v in data["env_vars"]]
     if len(var_names) != len(set(var_names)):
         raise ValueError("duplicate env var in manifest")
+    # env_var_name resolves a stable key to one name. Two entries for one
+    # key would leave the second silently unreachable.
+    keys = [v["key"] for v in data["env_vars"] if "key" in v]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate env var key in manifest")
 
 
 def _validate_thresholds(data, agent_ids):

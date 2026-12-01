@@ -280,7 +280,7 @@ class State:
         self.data["total_agents"] = len(agent_ids)
         self.save()
 
-    def record_agents(self, agent_ids, save=True):
+    def record_agents(self, agent_ids, save=True, roster=None):
         """Record the planned agents whose results a synthesis ingested.
 
         ``synthesize`` used to leave ``agents_completed`` empty, so
@@ -288,16 +288,22 @@ class State:
         re-spawned every agent. The roster is authoritative: an ingested id
         the plan never named is not progress in this run.
 
+        ``roster`` narrows that denominator to the agents this synthesis was
+        asked about (``synthesize --agents``). Without it an unselected
+        agent was recorded as failed even though its result existed, which
+        rewinds resume and misstates the ratio.
+
         An empty roster is unknown, not zero. ``completion_ratio`` falls back
         to ``total_agents`` there, so rewriting the buckets from a roster
         that names nothing would erase the completions that fallback
         reports and report a finished run as 0%.
         """
+        source = roster if roster is not None else self.data["agents_planned"]
         # A roster can repeat an id (a hand-written state or a repeated
         # --agents entry). completion_ratio counts distinct agents, so the
         # buckets must too, or completed_count reports more progress than
         # the ratio does.
-        planned = list(dict.fromkeys(self.data["agents_planned"] or []))
+        planned = list(dict.fromkeys(source or []))
         if not planned:
             return
         ingested = set(agent_ids)

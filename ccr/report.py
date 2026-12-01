@@ -33,7 +33,9 @@ def _strip_format(text):
 def _is_visible_char(char):
     """True for characters that cannot reorder text or drive a terminal."""
     category = unicodedata.category(char)
-    if category == "Cc":
+    # Cs is an unpaired surrogate: it renders as nothing and UTF-8 cannot
+    # encode it, so writing the report raised UnicodeEncodeError.
+    if category in ("Cc", "Cs"):
         return False
     return category != "Cf" or char in _KEPT_FORMAT
 

@@ -91,30 +91,50 @@ class TestMainPushIsNeverReplaced(unittest.TestCase):
         )
 
 
-SETUPTOOLS_PIN = re.compile(r"setuptools==([0-9][0-9.]*)")
+SETUPTOOLS_PIN = re.compile(r"setuptools==([0-9][0-9A-Za-z.]*)")
 FLOOR = (83, 0, 0)
 
 
-def setuptools_floor_failures(requires):
-    """Return 3.10+ pins below the CVE-2026-59890 floor.
+def _version_tuple(version):
+    """Return a dotted-numeric version as ints, or None for anything else."""
+    parts = version.strip(".").split(".")
+    if not all(part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
 
-    The 3.9 pin is exempt: 83.0.0 is the first fixed release and it needs
-    Python 3.10, so that floor keeps the last release that installs there.
-    Each pin is checked against its own marker: a max() across the list
-    still passes when a swapped pair puts the fixed pin on 3.9 and the
-    vulnerable one on 3.10+.
+
+def setuptools_pins(requires):
+    """Return (version, exempt) for every setuptools pin.
+
+    ``exempt`` marks the ``python_version < '3.10'`` pin: 83.0.0 is the
+    first fixed release and it needs Python 3.10, so that pin keeps the last
+    release that installs on 3.9.
     """
-    failures = []
+    pins = []
     for line in requires.splitlines():
         match = SETUPTOOLS_PIN.search(line)
         if not match:
             continue
         marker = line.split(";", 1)[1] if ";" in line else ""
-        if re.search(r"<\s*['\"]?3\.10", marker):
+        exempt = bool(re.search(r"<\s*['\"]?3\.10", marker))
+        pins.append((match.group(1), exempt))
+    return pins
+
+
+def setuptools_floor_failures(requires):
+    """Return 3.10+ pins below the CVE-2026-59890 floor.
+
+    Each pin is checked against its own marker: a max() across the list
+    still passes when a swapped pair puts the fixed pin on 3.9 and the
+    vulnerable one on 3.10+. A pre-release such as 83.0.0rc1 is not the
+    stable fixed release, so it fails as well.
+    """
+    failures = []
+    for version, exempt in setuptools_pins(requires):
+        if exempt:
             continue
-        version = match.group(1)
-        parsed = tuple(int(part) for part in version.strip(".").split("."))
-        if parsed < FLOOR:
+        parsed = _version_tuple(version)
+        if parsed is None or parsed < FLOOR:
             failures.append(version)
     return failures
 
@@ -128,9 +148,13 @@ class TestBuildBackendFloor(unittest.TestCase):
             r"(?ms)^\[build-system\].*?^requires\s*=\s*\[(.*?)^\]", text
         )
         self.assertIsNotNone(block, "no [build-system] requires list")
+        pins = setuptools_pins(block.group(1))
+        self.assertTrue(pins, "no exact setuptools pin in [build-system]")
+        # The 3.9 exemption alone must not satisfy the gate: without a pin
+        # for 3.10+ the check has nothing vulnerable to inspect.
         self.assertTrue(
-            SETUPTOOLS_PIN.search(block.group(1)),
-            "no exact setuptools pin in [build-system]",
+            any(not exempt for _version, exempt in pins),
+            "no setuptools pin for Python >= 3.10",
         )
         self.assertEqual(setuptools_floor_failures(block.group(1)), [])
 
@@ -140,6 +164,10 @@ class TestBuildBackendFloor(unittest.TestCase):
             "    \"setuptools==78.1.1; python_version >= '3.10'\""
         )
         self.assertEqual(setuptools_floor_failures(swapped), ["78.1.1"])
+
+    def test_a_prerelease_pin_does_not_meet_the_floor(self):
+        require = "\"setuptools==83.0.0rc1; python_version >= '3.10'\""
+        self.assertEqual(setuptools_floor_failures(require), ["83.0.0rc1"])
 
 
 EXACT_PIN = re.compile(r"[A-Za-z0-9._-]+==[0-9]+(?:\.[0-9]+)*")

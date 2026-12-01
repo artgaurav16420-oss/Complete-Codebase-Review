@@ -563,7 +563,7 @@ def _load_baseline(path):
 
 
 def _persist_review_counter(cached, signature, target, completed=None,
-                            run_token=""):
+                            run_token="", roster=None):
     """Credit a completed re-review and the run's agents; True on success.
 
     Re-reads the file instead of saving the snapshot loaded before synthesis:
@@ -604,12 +604,12 @@ def _persist_review_counter(cached, signature, target, completed=None,
                 )
             return False
         return _credit_review(
-            cached.path, signature, target, completed, run_token
+            cached.path, signature, target, completed, run_token, roster
         )
 
 
 def _credit_review(state_path, signature, target, completed=None,
-                   run_token=""):
+                   run_token="", roster=None):
     """Advance the re-review counter and record ingested agents."""
     try:
         fresh = state.State.load(state_path)
@@ -651,7 +651,7 @@ def _credit_review(state_path, signature, target, completed=None,
         # A successful synthesis is what makes a planned agent "completed":
         # the orchestrator runs agents outside ccr, so only this ingestion
         # can make completion_ratio and the resume check tell the truth.
-        fresh.record_agents(completed, save=False)
+        fresh.record_agents(completed, save=False, roster=roster)
     try:
         fresh.save()
     except OSError as exc:
@@ -832,6 +832,9 @@ def _load_synthesis_inputs(args, data):
         "counted_state": counted_state,
         "run_token": run_token,
         "gate_known": gate_known,
+        # --agents names the part of the roster this synthesis covers. The
+        # credit step must not mark the rest failed: they were not asked for.
+        "credit_roster": planned if args.agents else None,
     }
 
 
@@ -874,7 +877,7 @@ def _emit_synthesis(args, data, loaded):
     if code == 0 and counted_state is not None:
         _persist_review_counter(
             counted_state, _results_signature(results), target, completed,
-            loaded["run_token"]
+            loaded["run_token"], loaded["credit_roster"]
         )
     return code
 

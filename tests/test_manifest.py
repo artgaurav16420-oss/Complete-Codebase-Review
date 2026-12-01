@@ -235,6 +235,26 @@ class TestManifestValidation(unittest.TestCase):
         with self.assertRaises(ValueError):
             manifest_mod.validate(data)
 
+    def test_duplicate_env_var_key(self):
+        # Two entries with distinct names but one key collapse into one
+        # environment variable at generation time, so the name-uniqueness
+        # check alone lets the manifest through with a key it cannot map.
+        data = self._broken()
+        second = dict(data["env_vars"][1])
+        second["name"] = "CCR_TEST_OTHER"
+        data["env_vars"].append(second)
+        with self.assertRaises(ValueError) as ctx:
+            manifest_mod.validate(data)
+        self.assertIn("duplicate env var key", str(ctx.exception))
+
+    def test_non_string_env_var_key(self):
+        data = self._broken()
+        # CODE_REVIEW_TIMEOUT_SEC is the entry that carries a key.
+        data["env_vars"][1]["key"] = 7
+        with self.assertRaises(ValueError) as ctx:
+            manifest_mod.validate(data)
+        self.assertIn("not a string", str(ctx.exception))
+
     def test_non_string_env_var_field(self):
         # The timeout reader passes this name to os.environ.get, which
         # raises TypeError on a non-string key. The manifest load must

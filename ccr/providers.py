@@ -390,6 +390,14 @@ def _validated(data, error, path):
         )
     if not isinstance(data, dict):
         raise ValueError("agent result must be an object: " + str(path))
+    if _is_document(data):
+        # The same predicate discovery uses. Without it a result-shaped file
+        # carrying a document key but no agent/score key loaded here and was
+        # skipped as a document by the scan, so validation and synthesis
+        # disagreed about the same bytes.
+        raise ValueError(
+            "agent result is a pipeline document, not a result: " + str(path)
+        )
     findings = data.get("findings")
     if not isinstance(findings, list):
         raise ValueError("agent result missing findings list: " + str(path))

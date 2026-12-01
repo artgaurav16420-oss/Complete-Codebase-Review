@@ -46,7 +46,8 @@ Splitting into words is what makes the rule safe in both directions:
 `aws-credentials.json` carries `credentials` and is rejected, while
 `environment.py` carries `environment` (not `env`) and `secretary.md` carries
 `secretary` (not `secret`), so both are kept. The environment extension is
-covered wherever it sits: `prod.env` and `prod.env.local` end in `env`.
+covered wherever it sits: `prod.env` carries it as the extension, and
+`prod.env.local` carries it as a token before the local-override suffix.
 
 What is left out is reported after the copy
 (`excluded (credential-like): <path>`), so an unexpected exclusion is visible
