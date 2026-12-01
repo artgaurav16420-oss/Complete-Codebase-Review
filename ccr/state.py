@@ -192,9 +192,18 @@ class State:
         return cls(state_path, data)
 
     @classmethod
-    def create(cls, path, target_dir, skill_dir="", effort="max"):
-        """Create and persist a fresh state file."""
+    def create(cls, path, target_dir, skill_dir="", effort="max",
+               run_token=""):
+        """Create and persist a fresh state file.
+
+        ``run_token`` is written with the first save. A caller that set it
+        after create would leave an empty token on disk if the process died
+        in between, and an empty token equals the legacy token an in-flight
+        synthesis read from the old state, so that synthesis would credit
+        the old run's agents into this one.
+        """
         state = cls(path, new_state(target_dir, skill_dir, effort))
+        state.data["run_token"] = run_token
         state.save()
         return state
 

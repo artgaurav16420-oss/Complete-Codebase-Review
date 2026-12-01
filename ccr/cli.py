@@ -400,13 +400,14 @@ def _record_locked(args, data, plan, cache, state_path):
         # that names another codebase is that codebase's history and starts
         # over.
         previous = current.data
-    current = state.State.create(
-        state_path, plan["target"], args.skill_dir, args.effort
-    )
     # Every record starts a new run. A synthesis still holding the previous
     # run's results must not credit them here: the roster can be identical,
-    # so this token is the only thing that tells the two runs apart.
-    current.data["run_token"] = state.new_run_token()
+    # so this token is the only thing that tells the two runs apart. It is
+    # written by create's first save, not after it.
+    token = state.new_run_token()
+    current = state.State.create(
+        state_path, plan["target"], args.skill_dir, args.effort, token
+    )
     if previous is not None:
         # A re-review counts only once synthesize emits its report; an
         # abandoned run must not advance the every-3rd full-rescan rule.

@@ -64,6 +64,18 @@ class TestStateLifecycle(unittest.TestCase):
             message,
         )
 
+    def test_create_writes_the_run_token_with_the_first_save(self):
+        # A crash between create and a later save must not leave an empty
+        # token on disk: an in-flight synthesis holding the legacy empty
+        # token would read it as its own run and credit stale results.
+        created = state.State.create(
+            self.path, self.tmp.name, run_token="tok"
+        )
+        self.assertEqual(created.data["run_token"], "tok")
+        self.assertEqual(
+            state.State.load(self.path).data["run_token"], "tok"
+        )
+
     def test_no_temp_file_left_behind(self):
         state.State.create(self.path, self.tmp.name)
         self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
