@@ -204,8 +204,11 @@ def _candidate_from_data(path, data, error):
     fixture layout a stray json of any kind may sit beside the fixtures, so
     there a file that does not parse, or a json object without a findings
     list (a baseline, a report, a state file), is not a result: the findings
-    list is what says the file is an agent result at all. One that is not
-    even an object is kept so the loader can name that too.
+    list is what says the file is an agent result at all. A top-level value
+    that is not an object is not a result either: an agent result is always
+    a JSON object, and since Python 3.14 the parser reads a deeply nested
+    document instead of raising RecursionError, so "unparseable" no longer
+    covers every stray list a cache can hold.
 
     A result may carry more than the three keys the prompt asks for and the
     loader accepts it, so the rule is not a whitelist of the result keys: it
@@ -219,7 +222,7 @@ def _candidate_from_data(path, data, error):
     if error is not None:
         return False
     if not isinstance(data, dict):
-        return True
+        return False
     if not isinstance(data.get("findings"), list):
         return False
     return not _is_document(data)

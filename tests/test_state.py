@@ -49,14 +49,20 @@ class TestStateLifecycle(unittest.TestCase):
         self.assertIsNone(state.State.load(self.path))
 
     def test_a_deeply_nested_state_is_invalid_not_a_crash(self):
-        # json.load raises RecursionError for a document nested past the
-        # interpreter limit. Callers report a broken state as a ValueError
-        # naming the file, so this must arrive as one.
+        # A document nested past the interpreter limit raises RecursionError
+        # before Python 3.14 and parses to a non-object list from 3.14 on.
+        # Callers report a broken state as a ValueError naming the file, so
+        # either path must arrive as one.
         self.path.parent.mkdir(parents=True)
         self.path.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
         with self.assertRaises(ValueError) as ctx:
             state.State.load(self.path)
-        self.assertIn("nested too deeply", str(ctx.exception))
+        message = str(ctx.exception)
+        self.assertTrue(
+            "nested too deeply" in message
+            or "must be a JSON object" in message,
+            message,
+        )
 
     def test_no_temp_file_left_behind(self):
         state.State.create(self.path, self.tmp.name)

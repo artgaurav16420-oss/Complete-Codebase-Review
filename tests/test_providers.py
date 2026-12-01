@@ -323,12 +323,21 @@ class TestResultDiscovery(unittest.TestCase):
                          "phase_architecture.json")
 
     def test_a_deeply_nested_stray_file_does_not_abort_the_scan(self):
-        # json.load raises RecursionError, not ValueError, for a document
-        # nested past the interpreter limit. A stray file in the cache must
-        # fail as unparseable: one unreadable neighbour must not hide the
-        # agent result the caller asked for.
+        # A document nested past the interpreter limit used to raise
+        # RecursionError; since Python 3.14 the parser reads it instead. A
+        # stray file in the cache must be skipped either way: one unreadable
+        # neighbour must not hide the agent result the caller asked for.
         self._write("phase_security.json", {"findings": []})
         self._write_raw("deep.json", "[" * 20000 + "]" * 20000)
+        found = providers.discover_results(self.dir)
+        self.assertEqual([agent_id for agent_id, _ in found], ["security"])
+
+    def test_a_bare_list_is_not_a_result(self):
+        # An agent result is a JSON object. A list under a bare name parses
+        # fine on every interpreter, so this pins the rule the deep-document
+        # case only reaches on 3.14+.
+        self._write("phase_security.json", {"findings": []})
+        self._write("notes.json", [])
         found = providers.discover_results(self.dir)
         self.assertEqual([agent_id for agent_id, _ in found], ["security"])
 
