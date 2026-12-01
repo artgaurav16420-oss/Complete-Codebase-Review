@@ -330,10 +330,19 @@ class State:
             # buckets would discard what earlier subset runs completed and
             # lower the full-roster ratio, so each member's verdict moves
             # between the buckets and every other id keeps the verdict it
-            # already had.
+            # already had. An --agents override can name an id the saved
+            # plan never had: completion_ratio and merge_resume both ignore
+            # those, so the buckets must too, or completed_count reports
+            # progress the ratio does not. With no saved plan there is
+            # nothing to intersect.
+            plan = set(self.data["agents_planned"] or [])
+            members = [
+                agent_id for agent_id in planned
+                if not plan or agent_id in plan
+            ]
             completed = list(self.data["agents_completed"])
             failed = list(self.data["agents_failed"])
-            for agent_id in planned:
+            for agent_id in members:
                 for bucket in (completed, failed):
                     if agent_id in bucket:
                         bucket.remove(agent_id)

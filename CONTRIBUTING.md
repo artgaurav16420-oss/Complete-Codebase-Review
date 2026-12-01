@@ -109,8 +109,10 @@ changes.
 ### Review Before Merge
 
 A review round, internal or bot-driven, closes on the branch before the PR
-merges. A round that only completes after the merge is fixed on a follow-up
-branch immediately, so `main` never ships code a review has not seen.
+merges. If a round is still in flight at merge time, fix its findings on a
+follow-up branch right away and say in the merge decision that the code
+landed before that review finished. The follow-up cannot undo the gap, so
+it is recorded rather than claimed away.
 
 ## Documentation Guidelines
 

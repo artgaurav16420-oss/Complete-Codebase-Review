@@ -360,6 +360,17 @@ class TestAgents(unittest.TestCase):
         self.assertEqual(self.state.data["agents_completed"], [])
         self.assertEqual(self.state.data["agents_failed"], ["security"])
 
+    def test_a_subset_roster_entry_outside_the_plan_is_not_counted(self):
+        # --agents can name an id the saved plan never had. The ratio and
+        # resume ignore it, so completed_count must not report it.
+        self.state.data["agents_planned"] = ["security"]
+        self.state.record_agents(
+            ["security", "ghost"], roster=["security", "ghost"]
+        )
+        self.assertEqual(self.state.data["agents_completed"], ["security"])
+        self.assertEqual(self.state.data["completed_count"], 1)
+        self.assertEqual(self.state.completion_ratio(), 1.0)
+
     def test_record_agents_leaves_an_unknown_roster_alone(self):
         # An empty roster is unknown, not zero: completion_ratio falls back to
         # total_agents there, and rewriting the buckets from a roster that
