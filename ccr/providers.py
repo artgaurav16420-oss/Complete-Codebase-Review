@@ -152,7 +152,11 @@ def _read_json(path):
     try:
         with open(path, encoding="utf-8-sig") as f:
             return json.load(f), None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
+        # RecursionError: json.load raises it for a document nested past the
+        # interpreter limit, which is not a ValueError. A stray file in the
+        # cache must fail as unparseable, not abort the scan before the
+        # requested agent's result is read.
         return None, exc
 
 

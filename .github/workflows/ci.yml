@@ -16,9 +16,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # A superseded pull request costs nothing to cancel; a main push is the
-  # record of what landed, so cancelling it leaves that commit unverified.
+  # A main push is the record of what landed, so it gets its own group per
+  # commit: a later push then runs beside it instead of replacing it in the
+  # single pending slot, which would leave the earlier commit unverified.
+  # Pull requests keep one group per ref and cancel their superseded runs.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || 'ref' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

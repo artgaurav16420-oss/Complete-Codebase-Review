@@ -283,8 +283,15 @@ def load_spec(path):
     Returns:
         tuple: (expected_issues, known_false_positives)
     """
-    with open(path, encoding="utf-8") as f:
-        spec = json.load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            spec = json.load(f)
+    except RecursionError:
+        # A document nested past the interpreter limit is not a ValueError
+        # from json.load; report it the way the other invalid specs are.
+        raise ValueError(
+            "expected file is nested too deeply: " + str(path)
+        )
     if isinstance(spec, list):
         return spec, []
     if not isinstance(spec, dict):

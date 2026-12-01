@@ -177,8 +177,16 @@ class State:
         state_path = Path(path)
         if not state_path.exists():
             return None
-        with open(state_path, encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(state_path, encoding="utf-8") as f:
+                data = json.load(f)
+        except RecursionError:
+            # A document nested past the interpreter limit is structurally
+            # broken, like a decode error, and callers already report that
+            # as a ValueError naming the file.
+            raise ValueError(
+                "state file is nested too deeply: " + str(state_path)
+            )
         cls._validate(data)
         _apply_defaults(data)
         return cls(state_path, data)

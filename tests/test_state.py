@@ -48,6 +48,16 @@ class TestStateLifecycle(unittest.TestCase):
     def test_missing_file_returns_none(self):
         self.assertIsNone(state.State.load(self.path))
 
+    def test_a_deeply_nested_state_is_invalid_not_a_crash(self):
+        # json.load raises RecursionError for a document nested past the
+        # interpreter limit. Callers report a broken state as a ValueError
+        # naming the file, so this must arrive as one.
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx:
+            state.State.load(self.path)
+        self.assertIn("nested too deeply", str(ctx.exception))
+
     def test_no_temp_file_left_behind(self):
         state.State.create(self.path, self.tmp.name)
         self.assertEqual(list(self.path.parent.glob("*.tmp")), [])

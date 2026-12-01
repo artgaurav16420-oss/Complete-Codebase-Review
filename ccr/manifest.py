@@ -61,8 +61,15 @@ def load(path=None):
     manifest_path = Path(path) if path else MANIFEST_PATH
     if not manifest_path.exists():
         raise FileNotFoundError("manifest not found: " + str(manifest_path))
-    with open(manifest_path, encoding="utf-8") as f:
-        data = json.load(f)
+    try:
+        with open(manifest_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except RecursionError:
+        # A document nested past the interpreter limit is structurally
+        # invalid, which this function already reports as a ValueError.
+        raise ValueError(
+            "manifest is nested too deeply: " + str(manifest_path)
+        )
     validate(data)
     apply_settings(data)
     return data

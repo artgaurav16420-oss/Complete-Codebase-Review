@@ -535,8 +535,14 @@ def _load_baseline(path):
     """Load a previous baseline JSON object for trend comparison."""
     if not path:
         return None
-    with open(path, encoding="utf-8-sig") as f:
-        data = json.load(f)
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except RecursionError:
+        # Not a ValueError: json.load raises it for a document nested past
+        # the interpreter limit. The caller reports a bad baseline as an
+        # invalid one, not as a traceback.
+        raise ValueError("baseline is nested too deeply: " + path)
     if not isinstance(data, dict):
         raise ValueError("baseline must be a JSON object: " + path)
     previous = data.get("tech_debt_hours")

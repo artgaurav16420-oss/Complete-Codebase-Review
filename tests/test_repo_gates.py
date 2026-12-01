@@ -59,6 +59,28 @@ class TestTotalCoverageGate(unittest.TestCase):
         self.assertIn("coverage report", text)
 
 
+class TestMainPushIsNeverReplaced(unittest.TestCase):
+    """A main push is the record of what landed and must stay verified."""
+
+    def test_main_push_runs_in_a_group_of_its_own(self):
+        # With one pending slot per group, a third main push replaces the
+        # queued second, and that commit is never verified. Queueing is
+        # tied to the commit instead: GitHub rejects `queue: max` beside
+        # `cancel-in-progress: true`, and pull requests need the cancel.
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        group = re.search(r"(?m)^\s+group:\s*(.+)$", text)
+        self.assertIsNotNone(group, "no concurrency group in ci.yml")
+        self.assertIn("github.sha", group.group(1))
+        self.assertNotIn("queue:", text)
+
+    def test_pull_requests_still_cancel_their_superseded_runs(self):
+        text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+            text,
+        )
+
+
 class TestBuildBackendFloor(unittest.TestCase):
     """The CVE floor in [build-system] must be a rule, not a comment."""
 

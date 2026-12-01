@@ -803,6 +803,19 @@ class TestCliSynthesizeOptions(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("[ERROR] invalid baseline", out)
 
+    def test_deeply_nested_baseline_exits_two_instead_of_crashing(self):
+        # json.load raises RecursionError, not ValueError, for a document
+        # nested past the interpreter limit. It must read as an invalid
+        # baseline, not as a traceback after the report was gated.
+        bad = self.dir / "baseline.json"
+        bad.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
+        code, out, _ = run([
+            "synthesize", "--in", str(FIXTURES), "--agents", "security",
+            "--baseline", str(bad),
+        ])
+        self.assertEqual(code, 2)
+        self.assertIn("nested too deeply", out)
+
     def test_non_numeric_baseline_exits_two(self):
         bad = self.dir / "baseline.json"
         bad.write_text(json.dumps({"tech_debt_hours": "10"}),

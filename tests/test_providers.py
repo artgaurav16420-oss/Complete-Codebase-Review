@@ -322,6 +322,16 @@ class TestResultDiscovery(unittest.TestCase):
         self.assertEqual(providers.find_result(self.dir, "architecture").name,
                          "phase_architecture.json")
 
+    def test_a_deeply_nested_stray_file_does_not_abort_the_scan(self):
+        # json.load raises RecursionError, not ValueError, for a document
+        # nested past the interpreter limit. A stray file in the cache must
+        # fail as unparseable: one unreadable neighbour must not hide the
+        # agent result the caller asked for.
+        self._write("phase_security.json", {"findings": []})
+        self._write_raw("deep.json", "[" * 20000 + "]" * 20000)
+        found = providers.discover_results(self.dir)
+        self.assertEqual([agent_id for agent_id, _ in found], ["security"])
+
     def test_malformed_canonical_result_is_discovered_not_skipped(self):
         # validate-results must be able to name a broken result instead of
         # calling it missing.
