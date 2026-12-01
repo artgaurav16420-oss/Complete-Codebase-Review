@@ -291,7 +291,9 @@ class State:
         ``roster`` narrows that denominator to the agents this synthesis was
         asked about (``synthesize --agents``). Without it an unselected
         agent was recorded as failed even though its result existed, which
-        rewinds resume and misstates the ratio.
+        rewinds resume and misstates the ratio. A narrowed roster judges
+        only its own members: the others keep the bucket they were already
+        in, so one subset run cannot erase an earlier one's completions.
 
         An empty roster is unknown, not zero. ``completion_ratio`` falls back
         to ``total_agents`` there, so rewriting the buckets from a roster
@@ -307,12 +309,32 @@ class State:
         if not planned:
             return
         ingested = set(agent_ids)
-        completed = [agent_id for agent_id in planned if agent_id in ingested]
-        self.data["agents_completed"] = completed
-        self.data["agents_failed"] = [
-            agent_id for agent_id in planned if agent_id not in ingested
-        ]
-        self.data["completed_count"] = len(completed)
+        if roster is None:
+            self.data["agents_completed"] = [
+                agent_id for agent_id in planned if agent_id in ingested
+            ]
+            self.data["agents_failed"] = [
+                agent_id for agent_id in planned if agent_id not in ingested
+            ]
+        else:
+            # A narrowed roster judges only its own members. Replacing both
+            # buckets would discard what earlier subset runs completed and
+            # lower the full-roster ratio, so each member's verdict moves
+            # between the buckets and every other id keeps the verdict it
+            # already had.
+            completed = list(self.data["agents_completed"])
+            failed = list(self.data["agents_failed"])
+            for agent_id in planned:
+                for bucket in (completed, failed):
+                    if agent_id in bucket:
+                        bucket.remove(agent_id)
+                if agent_id in ingested:
+                    completed.append(agent_id)
+                else:
+                    failed.append(agent_id)
+            self.data["agents_completed"] = completed
+            self.data["agents_failed"] = failed
+        self.data["completed_count"] = len(self.data["agents_completed"])
         if save:
             self.save()
 

@@ -243,5 +243,21 @@ class TestReleaseMatrixParity(unittest.TestCase):
         self.assertEqual(ci[2], release[2])
 
 
+class TestReleaseTagFetchIsAuthenticated(unittest.TestCase):
+    """verify-tag fetches main without the checkout's stored credentials."""
+
+    def test_the_fetch_names_the_workflow_token(self):
+        # persist-credentials: false is deliberate, so the fetch has to
+        # carry the token itself. Without it the check works on a public
+        # repository and fails on a private one before it validates anything.
+        text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^  verify-tag:.*?(?=^  \S)", text)
+        self.assertIsNotNone(match, "no verify-tag job")
+        job = match.group(0)
+        self.assertIn("persist-credentials: false", job)
+        self.assertRegex(job, r"GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}")
+        self.assertIn("x-access-token:", job)
+
+
 if __name__ == "__main__":
     unittest.main()

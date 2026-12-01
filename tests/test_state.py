@@ -327,6 +327,27 @@ class TestAgents(unittest.TestCase):
         self.assertEqual(self.state.data["completed_count"], 1)
         self.assertEqual(self.state.completion_ratio(), 1.0)
 
+    def test_a_subset_synthesis_keeps_an_earlier_subset_completion(self):
+        # Each --agents run judges only its own members. Replacing both
+        # buckets would forget the first run's completion and report 1/3
+        # for a roster that is two-thirds done.
+        self.state.record_agents(["security"], roster=["security"])
+        self.state.record_agents(["architecture"], roster=["architecture"])
+        self.assertEqual(
+            self.state.data["agents_completed"],
+            ["security", "architecture"],
+        )
+        self.assertEqual(self.state.data["agents_failed"], [])
+        self.assertAlmostEqual(self.state.completion_ratio(), 2 / 3)
+
+    def test_a_subset_synthesis_moves_its_own_member_to_failed(self):
+        # The narrowed run's verdict still wins for the ids it names: an
+        # agent whose result is gone is failed, and only that agent moves.
+        self.state.record_agents(["security"], roster=["security"])
+        self.state.record_agents([], roster=["security"])
+        self.assertEqual(self.state.data["agents_completed"], [])
+        self.assertEqual(self.state.data["agents_failed"], ["security"])
+
     def test_record_agents_leaves_an_unknown_roster_alone(self):
         # An empty roster is unknown, not zero: completion_ratio falls back to
         # total_agents there, and rewriting the buckets from a roster that

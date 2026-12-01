@@ -159,8 +159,15 @@ jobs:
           fetch-depth: 0
 
       - name: Tagged commit is on the default branch
+        # checkout ran with persist-credentials: false, so the remote has no
+        # stored token. Name it here: an unauthenticated fetch would work on
+        # this public repository and fail the moment it is made private.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git fetch --no-tags \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            +refs/heads/main:refs/remotes/origin/main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
             echo "::error::tag $GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main"
             exit 1
