@@ -10,7 +10,7 @@ Agent reads file tree, maybe a few configs, declares "looks good."
 ## Failure 2: Single-Pass Bias
 Agent does one sequential pass and covers only what's visible from entry points.
 **Misses:** deep nested modules, rarely-touched legacy code, background services.
-**Guarded by:** ALL 14 agents must return; parallel spawn prevents sequential drift.
+**Guarded by:** the completion gate halts a run whose planned agents return below the threshold (75% full mode, 66% Quick Mode); parallel spawn prevents sequential drift.
 
 ## Failure 3: No Structured Domains
 Agent mixes architecture comments with style nits with security concerns.

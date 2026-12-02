@@ -3,6 +3,7 @@
 T-030 (deferred): Mock-heavy test pattern is a design concern. Would require
 significant refactoring to reduce mock coupling — deferred.
 """
+import contextlib
 import importlib
 import io
 import os
@@ -1663,6 +1664,97 @@ class TestIsLinkLikePredicate(_BaseInstallTest):
             self.assertFalse(self.install._is_link_like("/some/plain"))
 
 
+class TestLinkLikeParity(_BaseInstallTest):
+    """The standalone copy answers exactly like ccr.fileio.is_link_like.
+
+    install.py cannot import ccr, so the predicate is written twice. These
+    tests run one table of filesystem answers, and one set of real paths,
+    through both copies: whichever drifts fails here instead of at an install
+    that follows a junction the package would have refused.
+    """
+
+    _ATTRS = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    _DIR = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
+
+    def _fake_stat(self, attrs):
+        fake = MagicMock()
+        fake.st_file_attributes = attrs
+        return fake
+
+    def _patch_answers(self, islink=False, junction=False, attrs=0,
+                       islink_error=False, junction_error=False,
+                       lstat_error=False):
+        """Patch os.path/os so both copies read the same answers."""
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch.object(
+            self.install.os.path, "islink", create=True,
+            side_effect=OSError("gone") if islink_error else None,
+            return_value=False if islink_error else islink,
+        ))
+        stack.enter_context(patch.object(
+            self.install.os.path, "isjunction", create=True,
+            side_effect=OSError("gone") if junction_error else None,
+            return_value=False if junction_error else junction,
+        ))
+        stack.enter_context(patch.object(
+            self.install.os, "lstat",
+            side_effect=OSError("gone") if lstat_error
+            else None,
+            return_value=None if lstat_error else self._fake_stat(attrs),
+        ))
+        return stack
+
+    def test_both_copies_agree_on_every_answer(self):
+        from ccr.fileio import is_link_like
+
+        reparse_dir = self._ATTRS | self._DIR
+        cases = [
+            ("symlink", dict(islink=True), True),
+            ("junction", dict(junction=True), True),
+            ("directory reparse point", dict(attrs=reparse_dir), True),
+            ("file reparse point", dict(attrs=self._ATTRS), False),
+            ("plain directory", dict(attrs=self._DIR), False),
+            ("unanswerable islink", dict(islink_error=True,
+                                         attrs=reparse_dir), True),
+            ("unanswerable junction", dict(junction_error=True,
+                                           attrs=reparse_dir), True),
+            ("unanswerable lstat", dict(lstat_error=True), False),
+        ]
+        for label, answers, expected in cases:
+            with self.subTest(case=label):
+                with self._patch_answers(**answers):
+                    self.assertEqual(
+                        self.install._is_link_like("/some/target"), expected
+                    )
+                    self.assertEqual(is_link_like("/some/target"), expected)
+
+    def test_both_copies_agree_on_real_paths(self):
+        from ccr.fileio import is_link_like
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plain = root / "plain"
+            plain.mkdir()
+            afile = root / "file.txt"
+            afile.write_text("x", encoding="utf-8")
+            missing = root / "missing"
+            paths = [plain, afile, missing]
+            link = root / "link"
+            try:
+                create_directory_link(str(link), str(plain))
+            except OSError:
+                link = None
+            else:
+                paths.append(link)
+            for path in paths:
+                with self.subTest(path=path.name):
+                    self.assertEqual(
+                        self.install._is_link_like(path), is_link_like(path)
+                    )
+            if link is not None:
+                self.assertTrue(self.install._is_link_like(link))
+
+
 class TestValidateTargetPath(_BaseInstallTest):
     """Tests for _validate_target_path()."""
 
@@ -1764,6 +1856,27 @@ class TestInstallEscapedSymlinkValidation(unittest.TestCase):
             self.install._validate_no_escaped_symlinks(skill_dest)
         self.assertFalse(skill_dest.exists())
         self.assertTrue((self.outside / "secret.txt").exists())
+
+    def test_cleanup_does_not_follow_a_linked_skill_root(self):
+        # The skill tree itself is a link. rmtree has not traversed a
+        # Windows junction since 3.8, so the refusal must remove the link
+        # and leave the tree it names; the assertions below pin both.
+        target = self.root / "target"
+        (target / "skills").mkdir(parents=True)
+        (target / "SKILL.md").write_text("name: test", encoding="utf-8")
+        try:
+            create_directory_link(target / "skills" / "escape", self.outside)
+        except OSError as exc:
+            self.skipTest("directory links unavailable: " + str(exc))
+        skill_dest = self.root / "complete-codebase-review"
+        try:
+            create_directory_link(skill_dest, target)
+        except OSError as exc:
+            self.skipTest("directory links unavailable: " + str(exc))
+        with self.assertRaises(ValueError):
+            self.install._validate_no_escaped_symlinks(skill_dest)
+        self.assertFalse(skill_dest.exists())
+        self.assertTrue((target / "SKILL.md").exists())
 
 
 class TestUninstallLinkLikeSkills(_BaseInstallTest):

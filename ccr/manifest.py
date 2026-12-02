@@ -8,9 +8,11 @@ import json
 import math
 from pathlib import Path
 
+# The enforced value sets come from ``ccr.constants``, so validating them
+# needs no import per owner. ``findings`` is imported for the calibration and
+# security-agent settings applied at the end of a load, not for the sets.
+from . import constants
 from . import findings as findings_mod
-from . import providers as providers_mod
-from . import report as report_mod
 
 MANIFEST_PATH = Path(__file__).resolve().parent / "pipeline.json"
 
@@ -59,8 +61,15 @@ def load(path=None):
     manifest_path = Path(path) if path else MANIFEST_PATH
     if not manifest_path.exists():
         raise FileNotFoundError("manifest not found: " + str(manifest_path))
-    with open(manifest_path, encoding="utf-8") as f:
-        data = json.load(f)
+    try:
+        with open(manifest_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except RecursionError:
+        # A document nested past the interpreter limit is structurally
+        # invalid, which this function already reports as a ValueError.
+        raise ValueError(
+            "manifest is nested too deeply: " + str(manifest_path)
+        )
     validate(data)
     apply_settings(data)
     return data
@@ -89,7 +98,7 @@ def _validate_agents(data):
         # prefix keeps the canonical layout unambiguous: without it, a bare
         # fixture for an agent called phase_security is indistinguishable from
         # the canonical result of an agent called security.
-        prefix = providers_mod.PHASE_PREFIX
+        prefix = constants.PHASE_PREFIX
         if agent["id"][:len(prefix)].lower() == prefix:
             raise ValueError(
                 "agent id must not start with the reserved prefix "
@@ -133,14 +142,27 @@ def _validate_base_agents(data, agent_ids):
 
 
 def _validate_env_vars(data):
-    """Check env-var names are unique and fully specified."""
-    var_names = [v["name"] for v in data["env_vars"]]
-    if len(var_names) != len(set(var_names)):
-        raise ValueError("duplicate env var in manifest")
+    """Check env-var names and keys are unique, strings and specified."""
     for var in data["env_vars"]:
         for field in ("name", "default", "description"):
             if field not in var:
                 raise ValueError("env var missing field: " + field)
+            # os.environ.get takes a string key: a non-string name would
+            # pass planning and then raise a TypeError at read time.
+            if not isinstance(var[field], str):
+                raise ValueError("env var field is not a string: " + field)
+        if "key" in var and not isinstance(var["key"], str):
+            raise ValueError("env var field is not a string: key")
+        if not var["name"]:
+            raise ValueError("env var name is empty")
+    var_names = [v["name"] for v in data["env_vars"]]
+    if len(var_names) != len(set(var_names)):
+        raise ValueError("duplicate env var in manifest")
+    # env_var_name resolves a stable key to one name. Two entries for one
+    # key would leave the second silently unreachable.
+    keys = [v["key"] for v in data["env_vars"] if "key" in v]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate env var key in manifest")
 
 
 def _validate_thresholds(data, agent_ids):
@@ -169,9 +191,9 @@ def _enum_mismatch(declared, enforced):
 # Enums the code enforces, keyed by manifest field. Adding a value here means
 # changing the constant the loader compares against, not just pipeline.json.
 ENUM_SOURCES = (
-    ("severities", findings_mod.SEVERITIES, "ccr.findings.SEVERITIES"),
-    ("da_verdicts", findings_mod.VERDICTS, "ccr.findings.VERDICTS"),
-    ("health", report_mod.HEALTH_VALUES, "ccr.report.HEALTH_VALUES"),
+    ("severities", constants.SEVERITIES, "ccr.constants.SEVERITIES"),
+    ("da_verdicts", constants.VERDICTS, "ccr.constants.VERDICTS"),
+    ("health", constants.HEALTH_VALUES, "ccr.constants.HEALTH_VALUES"),
 )
 
 
@@ -216,9 +238,9 @@ def _validate_enums(data):
 
 
 # Calibration key -> (exclusive lower bound, inclusive upper bound or None).
-# The ranges live in the engine so a direct caller of set_calibration is held
-# to the same bounds the schema enforces here.
-CALIBRATION_RANGES = findings_mod.CALIBRATION_RANGES
+# The ranges live in ``ccr.constants`` so a direct caller of set_calibration
+# is held to the same bounds the schema enforces here.
+CALIBRATION_RANGES = constants.CALIBRATION_RANGES
 
 
 def _validate_calibration(data):
@@ -316,6 +338,21 @@ def report_name(manifest, agent_id):
 def env_var_names(manifest):
     """Return env var names in manifest order."""
     return [var["name"] for var in manifest["env_vars"]]
+
+
+def env_var_name(manifest, key, fallback):
+    """Return the manifest's name for an env var, matched by stable key.
+
+    The reading code needs one variable (the timeout, the agent roster), and
+    it must read the name the manifest declares: a rename in pipeline.json
+    otherwise changed the docs and the default while ccr kept honouring the
+    old spelling. ``fallback`` keeps an older manifest without ``key`` fields
+    working.
+    """
+    for var in manifest.get("env_vars", []):
+        if var.get("key") == key:
+            return var["name"]
+    return fallback
 
 
 def floor_for(manifest, key):

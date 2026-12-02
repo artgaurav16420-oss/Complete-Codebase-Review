@@ -48,8 +48,71 @@ class TestStateLifecycle(unittest.TestCase):
     def test_missing_file_returns_none(self):
         self.assertIsNone(state.State.load(self.path))
 
+    def test_a_deeply_nested_state_is_invalid_not_a_crash(self):
+        # A document nested past the interpreter limit raises RecursionError
+        # before Python 3.14 and parses to a non-object list from 3.14 on.
+        # Callers report a broken state as a ValueError naming the file, so
+        # either path must arrive as one.
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx:
+            state.State.load(self.path)
+        message = str(ctx.exception)
+        self.assertTrue(
+            "nested too deeply" in message
+            or "must be a JSON object" in message,
+            message,
+        )
+
+    def test_create_writes_the_run_token_with_the_first_save(self):
+        # A crash between create and a later save must not leave an empty
+        # token on disk: an in-flight synthesis holding the legacy empty
+        # token would read it as its own run and credit stale results.
+        created = state.State.create(
+            self.path, self.tmp.name, run_token="tok"
+        )
+        self.assertEqual(created.data["run_token"], "tok")
+        self.assertEqual(
+            state.State.load(self.path).data["run_token"], "tok"
+        )
+
+    def test_a_null_run_token_loads_as_the_legacy_empty_token(self):
+        # synthesize normalizes its own read of the token to "" and only
+        # compares, so a null kept as None would read as a different run
+        # and refuse to credit a state it had just synthesized.
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({
+            "target_dir": str(Path(self.tmp.name).resolve()),
+            "current_phase": 1,
+            "phase_gates": {},
+            "agents_planned": ["security"],
+            "run_token": None,
+        }), encoding="utf-8")
+        loaded = state.State.load(self.path)
+        self.assertEqual(loaded.data["run_token"], "")
+
     def test_no_temp_file_left_behind(self):
         state.State.create(self.path, self.tmp.name)
+        self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
+
+    def test_failed_serialization_keeps_the_old_state_and_no_temp(self):
+        # The cleanup branch exists for exactly this: a write that fails
+        # after mkstemp must not leave a temp file or a half-written state.
+        created = state.State.create(self.path, self.tmp.name)
+        before = self.path.read_text(encoding="utf-8")
+        created.data["not_json"] = object()
+        with self.assertRaises(TypeError):
+            created.save()
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+        self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
+
+    def test_failed_replace_keeps_the_old_state_and_no_temp(self):
+        created = state.State.create(self.path, self.tmp.name)
+        before = self.path.read_text(encoding="utf-8")
+        with patch("ccr.state.os.replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                created.save()
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
         self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
 
     def test_corrupt_state_rejected(self):
@@ -135,6 +198,27 @@ class TestStateLifecycle(unittest.TestCase):
             state.State.load(self.path)
         self.assertIn("agents_completed entries must be strings",
                       str(caught.exception))
+
+    def test_a_schema_entry_describes_default_and_check_together(self):
+        # One description: a field added to SCHEMA once is both defaulted on
+        # load and validated when present, without editing DEFAULTS,
+        # new_state or _validate.
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({
+            "target_dir": self.tmp.name,
+            "current_phase": 1,
+            "phase_gates": {},
+            "agents_planned": [],
+        }), encoding="utf-8")
+        state.SCHEMA["probe"] = (7, state._string_list, False)
+        try:
+            loaded = state.State.load(self.path)
+            self.assertEqual(loaded.data["probe"], 7)
+            with self.assertRaises(ValueError) as caught:
+                state.State._validate(dict(loaded.data, probe=["ok", 1]))
+            self.assertIn("probe entries must be strings", str(caught.exception))
+        finally:
+            del state.SCHEMA["probe"]
 
     def test_minimal_state_gets_defaults(self):
         self.path.parent.mkdir(parents=True)
@@ -252,6 +336,91 @@ class TestAgents(unittest.TestCase):
         self.state.record_agent("security", status="failed")
         self.assertEqual(self.state.data["agents_completed"], [])
         self.assertEqual(self.state.data["agents_failed"], ["security"])
+
+    def test_record_agents_counts_only_the_planned_roster(self):
+        self.state.record_agents(["security", "ghost"])
+        self.assertEqual(self.state.data["agents_completed"], ["security"])
+        self.assertEqual(
+            self.state.data["agents_failed"], ["architecture", "documentation"]
+        )
+        self.assertEqual(self.state.data["completed_count"], 1)
+
+    def test_a_repeated_roster_id_is_counted_once(self):
+        # A hand-written state or a repeated --agents entry can list an id
+        # twice. completion_ratio dedupes, so completed_count must too.
+        self.state.data["agents_planned"] = ["security", "security"]
+        self.state.record_agents(["security"])
+        self.assertEqual(self.state.data["agents_completed"], ["security"])
+        self.assertEqual(self.state.data["completed_count"], 1)
+        self.assertEqual(self.state.completion_ratio(), 1.0)
+
+    def test_a_subset_synthesis_keeps_an_earlier_subset_completion(self):
+        # Each --agents run judges only its own members. Replacing both
+        # buckets would forget the first run's completion and report 1/3
+        # for a roster that is two-thirds done.
+        self.state.record_agents(["security"], roster=["security"])
+        self.state.record_agents(["architecture"], roster=["architecture"])
+        self.assertEqual(
+            self.state.data["agents_completed"],
+            ["security", "architecture"],
+        )
+        self.assertEqual(self.state.data["agents_failed"], [])
+        self.assertAlmostEqual(self.state.completion_ratio(), 2 / 3)
+
+    def test_a_subset_synthesis_moves_its_own_member_to_failed(self):
+        # The narrowed run's verdict still wins for the ids it names: an
+        # agent whose result is gone is failed, and only that agent moves.
+        self.state.record_agents(["security"], roster=["security"])
+        self.state.record_agents([], roster=["security"])
+        self.assertEqual(self.state.data["agents_completed"], [])
+        self.assertEqual(self.state.data["agents_failed"], ["security"])
+
+    def test_a_subset_roster_entry_outside_the_plan_is_not_counted(self):
+        # --agents can name an id the saved plan never had. The ratio and
+        # resume ignore it, so completed_count must not report it.
+        self.state.data["agents_planned"] = ["security"]
+        self.state.record_agents(
+            ["security", "ghost"], roster=["security", "ghost"]
+        )
+        self.assertEqual(self.state.data["agents_completed"], ["security"])
+        self.assertEqual(self.state.data["completed_count"], 1)
+        self.assertEqual(self.state.completion_ratio(), 1.0)
+
+    def test_a_subset_synthesis_dedupes_an_earlier_duplicate(self):
+        # The narrowed path carries the buckets forward for unselected ids,
+        # so a duplicate already in the file survives it. completion_ratio
+        # deduplicates, so completed_count must report the same number.
+        self.state.data["agents_completed"] = ["security", "security"]
+        self.state.record_agents(["architecture"], roster=["architecture"])
+        self.assertEqual(
+            self.state.data["agents_completed"], ["security", "architecture"]
+        )
+        self.assertEqual(self.state.data["completed_count"], 2)
+        self.assertAlmostEqual(self.state.completion_ratio(), 2 / 3)
+
+    def test_a_stale_completion_outside_the_plan_is_not_counted(self):
+        # The narrowed path carries the buckets forward for unselected ids,
+        # so an id the plan never named survives it. completion_ratio drops
+        # it, so completed_count must not report it.
+        self.state.data["agents_completed"] = ["ghost"]
+        self.state.record_agents(["security"], roster=["security"])
+        self.assertEqual(self.state.data["agents_completed"], ["security"])
+        self.assertEqual(self.state.data["completed_count"], 1)
+        self.assertAlmostEqual(self.state.completion_ratio(), 1 / 3)
+
+    def test_record_agents_leaves_an_unknown_roster_alone(self):
+        # An empty roster is unknown, not zero: completion_ratio falls back to
+        # total_agents there, and rewriting the buckets from a roster that
+        # names nothing would report a finished run as 0% and re-spawn every
+        # agent on resume.
+        data = self.state.data
+        data["agents_planned"] = []
+        data["agents_completed"] = ["security"]
+        data["completed_count"] = 1
+        self.state.record_agents(["architecture"])
+        self.assertEqual(data["agents_completed"], ["security"])
+        self.assertEqual(data["completed_count"], 1)
+        self.assertAlmostEqual(self.state.completion_ratio(), 1 / 3)
 
     def test_threshold_pass(self):
         for agent_id in ("security", "architecture", "documentation"):

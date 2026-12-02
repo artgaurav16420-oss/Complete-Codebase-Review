@@ -115,7 +115,7 @@ class TestRendererSanitization(unittest.TestCase):
 
 
 class TestAssembleModelKeywords(unittest.TestCase):
-    """The 17-argument assembler refuses positional mixing."""
+    """The blocked assembler refuses positional mixing."""
 
     def test_parameters_after_four_are_keyword_only(self):
         import inspect
@@ -131,6 +131,19 @@ class TestAssembleModelKeywords(unittest.TestCase):
                 parameter.kind, inspect.Parameter.KEYWORD_ONLY,
                 parameter.name + " is still positional",
             )
+
+    def test_model_blocks_are_passed_as_units(self):
+        # Roadmap, tech debt, agent status and baseline are built by their own
+        # helpers and passed as dicts. Pinning the block names keeps a new
+        # report field from re-flattening the signature.
+        import inspect
+        names = set(
+            inspect.signature(findings_mod._assemble_model).parameters
+        )
+        for block in ("roadmap", "tech_debt", "agent_status", "baseline"):
+            self.assertIn(block, names)
+        for flattened in ("by_domain", "verdict_summary", "trend", "phases"):
+            self.assertNotIn(flattened, names)
 
 
 class TestOverlapScaling(unittest.TestCase):

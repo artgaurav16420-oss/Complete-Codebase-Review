@@ -1097,10 +1097,7 @@ def _validate_no_escaped_symlinks(skill_dest):
                         None
                     ))
     if errors:
-        if sys.version_info >= (3, 12):
-            shutil.rmtree(str(skill_dest), onexc=_onerror)
-        else:
-            shutil.rmtree(str(skill_dest), onerror=_onerror)
+        _remove_tree(skill_dest)
         msg, cause = errors[0]
         if cause:
             raise ValueError(msg) from cause
@@ -1331,13 +1328,7 @@ def remove_skill(dest_dir, dry_run):
             raise ValueError(
                 "Refusing to remove a link-like target: " + str(resolved)
             )
-        if resolved.is_dir():
-            if sys.version_info >= (3, 12):
-                shutil.rmtree(str(resolved), onexc=_onerror)
-            else:
-                shutil.rmtree(str(resolved), onerror=_onerror)
-        else:
-            resolved.unlink()
+        _remove_tree(resolved)
     print_success("Removed " + str(skill_dest))
     return True
 

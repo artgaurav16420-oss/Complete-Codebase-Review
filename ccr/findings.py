@@ -6,18 +6,23 @@ without judgment, deduplication, tech-debt totals, roadmap placement, and
 per-domain scoring.
 """
 
+import functools
 import math
 import re
 import threading
 
-SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
-VERDICTS = (
-    "CONFIRMED", "PLAUSIBLE", "QUESTIONABLE", "REJECTED", "DA-ESCALATION",
-)
+from .constants import CALIBRATION_RANGES, SEVERITIES, VERDICTS
+
 ROADMAP_VERDICTS = frozenset({"CONFIRMED", "PLAUSIBLE", "DA-ESCALATION"})
 SEVERITY_WEIGHT = {
     "CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4,
 }
+
+# Roadmap placement bounds. A MEDIUM/LOW at or below QUICK_WIN_HOURS competes
+# for the capped Phase 1 quick-win pool; a MEDIUM at or below
+# MEDIUM_FAST_HOURS is small enough for Phase 2 instead of Phase 3.
+QUICK_WIN_HOURS = 2.0
+MEDIUM_FAST_HOURS = 8.0
 
 ANCHOR_RE = re.compile(
     r"^\[(.+):(\d+)(?:-\d+)?\]\s+\u2014\s+.+?\s+\u2192\s+.+$"
@@ -134,8 +139,26 @@ def weasel_hits(text):
     return hits
 
 
+def weasel_hits_outside_anchor(text):
+    """Return weasel phrases in the flaw and failure-mode text only.
+
+    The anchor is ``[path/file.py:42]``, and a path or directory name can
+    contain a weasel phrase (``could potentially/``, ``in most cases/``).
+    The anchor is a location, not a claim, so scanning it demoted a
+    CONFIRMED CRITICAL to QUESTIONABLE and dropped it from the roadmap.
+    """
+    match = _ANCHOR_PREFIX_RE.match(text)
+    return weasel_hits(text[match.end():] if match else text)
+
+
+@functools.lru_cache(maxsize=2048)
 def anchor_parts(finding_text):
-    """Return (file, line, flaw, failure_mode) or None."""
+    """Return (file, line, flaw, failure_mode) or None.
+
+    Pure in ``finding_text``, and every pass over a report (dedup, overlap
+    clustering, large-fix clustering) parses the same anchors again, so the
+    result is cached. The bound keeps a long-lived process from growing.
+    """
     match = ANCHOR_PARTS_RE.match(normalize_anchor(finding_text))
     if not match:
         return None
@@ -197,7 +220,7 @@ def review_findings(raw_findings, floors=None):
         elif not ANCHOR_RE.match(text):
             reason = "missing [file:line] anchor or missing arrow"
         else:
-            hits = weasel_hits(text)
+            hits = weasel_hits_outside_anchor(text)
             if hits:
                 # Hedged language routes a finding to the DA instead of
                 # rejecting it: the failure-mode clause may legitimately
@@ -285,6 +308,7 @@ def dedup(findings):
         list: Deduplicated findings in first-seen group order.
     """
     groups = []
+    by_key = {}
     for index, item in enumerate(findings):
         parts = anchor_parts(item.get("finding", ""))
         if parts is None:
@@ -292,9 +316,12 @@ def dedup(findings):
         path = parts[0].replace("\\", "/")
         key = (item.get("domain", ""), path, parts[1])
         tokens, negations = _flaw_tokens(item)
+        # Only groups at the same (domain, file, line) can match, so the
+        # key indexes them: scanning every group made dedup quadratic in the
+        # finding count (254 ms at 2400 findings).
         matches = [
-            position for position, group in enumerate(groups)
-            if group["key"] == key
+            group for group in by_key.get(key, ())
+            if not group.get("removed")
             and tokens
             and group["tokens"]
             and (tokens & group["tokens"])
@@ -303,22 +330,28 @@ def dedup(findings):
             )
         ]
         if not matches:
-            groups.append({
+            group = {
                 "key": key, "members": [item], "tokens": tokens,
                 "negations": negations, "position": index,
-            })
+            }
+            groups.append(group)
+            by_key.setdefault(key, []).append(group)
             continue
-        target = groups[matches[0]]
+        target = matches[0]
         target["members"].append(item)
         target["tokens"] = target["tokens"] | tokens
         target["negations"] = target["negations"] | negations
-        for position in reversed(matches[1:]):
-            extra = groups.pop(position)
+        for extra in matches[1:]:
+            extra["removed"] = True
+            by_key[key].remove(extra)
             target["members"].extend(extra["members"])
             target["tokens"] = target["tokens"] | extra["tokens"]
             target["negations"] = target["negations"] | extra["negations"]
-    groups.sort(key=lambda group: group["position"])
-    return [_dedup_winner(group["members"]) for group in groups]
+    # A merged group keeps its members on the surviving group, but its
+    # position must not shift the output order.
+    kept = [group for group in groups if not group.get("removed")]
+    kept.sort(key=lambda group: group["position"])
+    return [_dedup_winner(group["members"]) for group in kept]
 
 
 def assign_ids(findings):
@@ -567,14 +600,9 @@ def set_security_agent_id(agent_id):
 
 
 # Calibration key -> (exclusive lower bound, inclusive upper bound or None).
-# The manifest schema enforces the same ranges; the engine repeats them so a
-# direct caller of set_calibration cannot install a value that merges every
-# pair, detects no cluster, or caps every quick win.
-CALIBRATION_RANGES = {
-    "overlap_threshold": (0.0, 1.0),
-    "large_fix_hours": (0.0, None),
-    "quick_win_cap_hours": (0.0, None),
-}
+# The ranges live in ``ccr.constants`` so the manifest schema can enforce them
+# without importing the engine; re-exported here because this is the module
+# that applies them.
 
 
 def _calibration_value(settings, key, default):
@@ -648,6 +676,57 @@ def _is_security(item, security_domains=frozenset()):
     return item.get("domain") in security_domains
 
 
+def _roadmap_rule(item, security_domains=frozenset()):
+    """Name the placement rule one eligible finding falls under.
+
+    Returns one of:
+
+    ``phase_1``   — CRITICAL, or a HIGH from the security agent: promoted
+                    outright.
+    ``quick_win`` — MEDIUM/LOW at or below QUICK_WIN_HOURS: goes to Phase 1
+                    while the hour cap lasts and to Phase 2 after it.
+    ``phase_2``   — HIGH, or a MEDIUM at or below MEDIUM_FAST_HOURS.
+    ``phase_3``   — everything else.
+    """
+    severity = normalize_severity(item.get("severity"))
+    if severity == "CRITICAL":
+        return "phase_1"
+    if severity == "HIGH" and _is_security(item, security_domains):
+        return "phase_1"
+    hours = _as_hours(item.get("est_hours"))
+    if severity in ("MEDIUM", "LOW") and hours <= QUICK_WIN_HOURS:
+        return "quick_win"
+    if severity == "HIGH" or (severity == "MEDIUM" and hours <= MEDIUM_FAST_HOURS):
+        return "phase_2"
+    return "phase_3"
+
+
+def _quick_win_order(item):
+    """Sort key that puts the cheapest, most severe quick win first."""
+    return (
+        SEVERITY_WEIGHT[normalize_severity(item.get("severity"))],
+        _as_hours(item.get("est_hours")),
+        item.get("id", ""),
+    )
+
+
+def _place_quick_wins(quick_wins, phases):
+    """Fill Phase 1 with quick wins until the hour cap, then Phase 2."""
+    quick_wins.sort(key=_quick_win_order)
+    used = 0.0
+    for item in quick_wins:
+        hours = _as_hours(item.get("est_hours"))
+        if used + hours <= _quick_win_cap_hours():
+            phases[1].append(item)
+            used += hours
+        else:
+            phases[2].append(item)
+
+
+# The rule names map to phase numbers in one place.
+ROADMAP_PHASE = {"phase_1": 1, "phase_2": 2, "phase_3": 3}
+
+
 def place_roadmap(findings, security_domains=None):
     """Split eligible findings into three phases.
 
@@ -677,31 +756,12 @@ def place_roadmap(findings, security_domains=None):
     for item in findings:
         if not roadmap_eligible(item):
             continue
-        severity = normalize_severity(item.get("severity"))
-        hours = _as_hours(item.get("est_hours"))
-        if severity == "CRITICAL":
-            phases[1].append(item)
-        elif severity == "HIGH" and _is_security(item, security_domains):
-            phases[1].append(item)
-        elif severity in ("MEDIUM", "LOW") and hours <= 2:
+        rule = _roadmap_rule(item, security_domains)
+        if rule == "quick_win":
             quick_wins.append(item)
-        elif severity == "HIGH" or (severity == "MEDIUM" and hours <= 8):
-            phases[2].append(item)
         else:
-            phases[3].append(item)
-    quick_wins.sort(key=lambda item: (
-        SEVERITY_WEIGHT[normalize_severity(item.get("severity"))],
-        _as_hours(item.get("est_hours")),
-        item.get("id", ""),
-    ))
-    used = 0.0
-    for item in quick_wins:
-        hours = _as_hours(item.get("est_hours"))
-        if used + hours <= _quick_win_cap_hours():
-            phases[1].append(item)
-            used += hours
-        else:
-            phases[2].append(item)
+            phases[ROADMAP_PHASE[rule]].append(item)
+    _place_quick_wins(quick_wins, phases)
     return phases
 
 
@@ -825,18 +885,68 @@ def _trend(baseline, total_hours):
     return trend
 
 
+def _roadmap_block(phases, roadmap_hours):
+    """Return the roadmap inputs the model renders."""
+    return {"phases": phases, "hours": roadmap_hours}
+
+
+def _tech_debt_block(total_hours, by_domain, trend):
+    """Return the tech-debt block the model renders."""
+    return {
+        "total_hours": total_hours,
+        "by_domain": dict(sorted(by_domain.items())),
+        "trend": trend,
+    }
+
+
+def _agent_status_block(agents_planned, agents_completed, verdict_summary):
+    """Return the agent-status block the model renders."""
+    return {
+        "completed": len(agents_completed),
+        "total": len(agents_planned),
+        "da_verdict_summary": dict(sorted(verdict_summary.items())),
+    }
+
+
+def _baseline_block(target, health, tech_debt, total_counts, scores,
+                    domain_agents, phases, re_review_count):
+    """Return the baseline snapshot the model carries for trend tracking."""
+    return {
+        "timestamp": "",
+        "target": target,
+        "health_score": health,
+        "tech_debt_hours": tech_debt["total_hours"],
+        "critical_count": total_counts["CRITICAL"],
+        "per_domain_scores": {
+            domain_agents.get(row["domain"], row["domain"]): row["score"]
+            for row in scores
+        },
+        "per_domain_open_findings": {
+            domain_agents.get(row["domain"], row["domain"]): {
+                "critical": row["critical"], "high": row["high"],
+            }
+            for row in scores
+        },
+        "task_count": sum(len(items) for items in phases.values()),
+        "re_review_count": re_review_count,
+    }
+
+
 def _assemble_model(findings, rejected, agents_planned, agents_completed, *,
-                    target, health, total_counts, total_hours, scores,
-                    priority_areas, overall_score, roadmap_hours, by_domain,
-                    phases, verdict_summary, trend, overlap_candidates=None,
-                    domain_agents=None, re_review_count=0):
-    """Build the report model dict consumed by the renderers."""
-    domain_agents = domain_agents or {}
+                    target, health, total_counts, priority_areas, scores,
+                    overall_score, roadmap, tech_debt, agent_status, baseline,
+                    overlap_candidates=None):
+    """Build the report model dict consumed by the renderers.
+
+    The four blocks (roadmap, tech debt, agent status, baseline) are built by
+    their own helpers and passed in as dicts, so adding a field to one block
+    edits one helper instead of every assembler call.
+    """
     return {
         "target": target,
         "overall_health": health,
         "critical_issues": total_counts["CRITICAL"],
-        "tech_debt_hours": total_hours,
+        "tech_debt_hours": tech_debt["total_hours"],
         "priority_areas": priority_areas,
         "per_domain_scores": scores,
         "overall_score": overall_score,
@@ -844,38 +954,49 @@ def _assemble_model(findings, rejected, agents_planned, agents_completed, *,
         "findings": findings,
         "rejected": rejected,
         "overlap_candidates": overlap_candidates or [],
-        "roadmap": phases,
-        "roadmap_hours": roadmap_hours,
-        "tech_debt": {
-            "total_hours": total_hours,
-            "by_domain": dict(sorted(by_domain.items())),
-            "trend": trend,
-        },
-        "agent_status": {
-            "completed": len(agents_completed),
-            "total": len(agents_planned),
-            "da_verdict_summary": dict(sorted(verdict_summary.items())),
-        },
-        "baseline": {
-            "timestamp": "",
-            "target": target,
-            "health_score": health,
-            "tech_debt_hours": total_hours,
-            "critical_count": total_counts["CRITICAL"],
-            "per_domain_scores": {
-                domain_agents.get(row["domain"], row["domain"]): row["score"]
-                for row in scores
-            },
-            "per_domain_open_findings": {
-                domain_agents.get(row["domain"], row["domain"]): {
-                    "critical": row["critical"], "high": row["high"],
-                }
-                for row in scores
-            },
-            "task_count": sum(len(items) for items in phases.values()),
-            "re_review_count": re_review_count,
-        },
+        "roadmap": roadmap["phases"],
+        "roadmap_hours": roadmap["hours"],
+        "tech_debt": tech_debt,
+        "agent_status": agent_status,
+        "baseline": baseline,
     }
+
+
+def _overlap_entry(members, rep, advisory):
+    """Return one overlap-candidate row for the report."""
+    return {
+        "file": anchor_parts(rep.get("finding", ""))[0],
+        "kept": rep.get("id", ""),
+        "merged": [item.get("id", "") for item in members if item is not rep],
+        "advisory": advisory,
+        "hours": round(sum(_as_hours(m.get("est_hours")) for m in members), 2),
+    }
+
+
+def _overlap_candidates(findings, security_domains):
+    """Merge near-identical clusters and list them, plus the merged ids.
+
+    An automatic merge removes the merged findings from the roadmap; an
+    advisory cluster (same file, expensive fixes) only lists them. The
+    returned id set is what the caller excludes from the roadmap, so the two
+    decisions stay in one place.
+    """
+    overlap_candidates = []
+    merged_ids = set()
+    for members in find_overlaps(findings):
+        rep = _overlap_representative(members, security_domains)
+        for item in members:
+            if item is not rep:
+                item["overlap_of"] = rep.get("id", "")
+                merged_ids.add(id(item))
+        overlap_candidates.append(_overlap_entry(members, rep, False))
+    for members in find_large_file_clusters(findings):
+        remaining = [item for item in members if id(item) not in merged_ids]
+        if len(remaining) < 2:
+            continue
+        rep = _overlap_representative(remaining, security_domains)
+        overlap_candidates.append(_overlap_entry(remaining, rep, True))
+    return overlap_candidates, merged_ids
 
 
 def aggregate(findings, rejected, agents_planned, agents_completed,
@@ -917,35 +1038,9 @@ def aggregate(findings, rejected, agents_planned, agents_completed,
         if agent_id == _security_agent_id()
     } | {"Security"}
 
-    overlap_candidates = []
-    merged_ids = set()
-    for members in find_overlaps(findings):
-        rep = _overlap_representative(members, security_domains)
-        merged = [item for item in members if item is not rep]
-        for item in merged:
-            item["overlap_of"] = rep.get("id", "")
-            merged_ids.add(id(item))
-        overlap_candidates.append({
-            "file": anchor_parts(rep.get("finding", ""))[0],
-            "kept": rep.get("id", ""),
-            "merged": [item.get("id", "") for item in merged],
-            "advisory": False,
-            "hours": round(sum(_as_hours(m.get("est_hours")) for m in members), 2),
-        })
-    for members in find_large_file_clusters(findings):
-        remaining = [item for item in members if id(item) not in merged_ids]
-        if len(remaining) < 2:
-            continue
-        members = remaining
-        rep = _overlap_representative(members, security_domains)
-        overlap_candidates.append({
-            "file": anchor_parts(rep.get("finding", ""))[0],
-            "kept": rep.get("id", ""),
-            "merged": [item.get("id", "") for item in members
-                       if item is not rep],
-            "advisory": True,
-            "hours": round(sum(_as_hours(m.get("est_hours")) for m in members), 2),
-        })
+    overlap_candidates, merged_ids = _overlap_candidates(
+        findings, security_domains,
+    )
     roadmap_source = [f for f in findings if id(f) not in merged_ids]
 
     phases = place_roadmap(
@@ -960,13 +1055,20 @@ def aggregate(findings, rejected, agents_planned, agents_completed,
     overall_score = _overall_score(scores)
     trend = _trend(baseline, total_hours)
 
+    tech_debt = _tech_debt_block(total_hours, by_domain, trend)
     return _assemble_model(
         findings, rejected, agents_planned, agents_completed,
         target=target, health=health, total_counts=total_counts,
-        total_hours=total_hours, scores=scores,
-        priority_areas=priority_areas, overall_score=overall_score,
-        roadmap_hours=roadmap_hours, by_domain=by_domain,
-        phases=phases, verdict_summary=verdict_summary, trend=trend,
-        overlap_candidates=overlap_candidates, domain_agents=domain_agents,
-        re_review_count=re_review_count,
+        priority_areas=priority_areas, scores=scores,
+        overall_score=overall_score,
+        roadmap=_roadmap_block(phases, roadmap_hours),
+        tech_debt=tech_debt,
+        agent_status=_agent_status_block(
+            agents_planned, agents_completed, verdict_summary,
+        ),
+        baseline=_baseline_block(
+            target, health, tech_debt, total_counts, scores,
+            domain_agents, phases, re_review_count,
+        ),
+        overlap_candidates=overlap_candidates,
     )

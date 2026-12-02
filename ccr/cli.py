@@ -1,12 +1,12 @@
 """Command-line interface for the review pipeline."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
 import os
 import shutil
-import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +14,7 @@ from pathlib import Path
 from . import manifest as manifest_mod
 from . import discovery, findings as findings_mod, pipeline, providers, state
 from ._version import __version__
+from .fileio import is_link_like as _is_link_like
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ARCHIVE_MAX_ATTEMPTS = 100
@@ -28,16 +29,18 @@ def _manifest():
         sys.exit(2)
 
 
-def _agents_override(flag_value):
-    """Return the explicit --agents value, else CODE_REVIEW_AGENTS.
+def _agents_override(flag_value, manifest):
+    """Return the explicit --agents value, else the manifest's agent variable.
 
     An explicit empty flag means "no override": it must not fall through to the
     environment, which would select a different agent set than the one the
-    caller asked for.
+    caller asked for. The variable is looked up by its stable manifest key, so
+    a rename in pipeline.json moves the read with it.
     """
     if flag_value is not None:
         return flag_value.strip() or None
-    return os.environ.get("CODE_REVIEW_AGENTS", "").strip() or None
+    name = manifest_mod.env_var_name(manifest, "agents", "CODE_REVIEW_AGENTS")
+    return os.environ.get(name, "").strip() or None
 
 
 def _resolve_target(args):
@@ -61,6 +64,54 @@ def _resolve_target(args):
     return args.target or args.target_opt or "."
 
 
+class _LockRefused(Exception):
+    """The run cannot enter the cache section the state lock protects."""
+
+
+@contextlib.contextmanager
+def _state_lock(state_path, writer):
+    """Hold the cache state lock, or refuse the section.
+
+    ``writer`` decides two things. A build with no locking primitive cannot
+    protect the section: a writer refuses, because it would overwrite a run it
+    cannot see, while a reader may continue, because no run on that build can
+    hold a lock either. The report also goes to the stream the command uses:
+    ``record``'s refusals are its normal output, ``synthesize`` writes them to
+    stderr beside its other errors. Raises ``_LockRefused`` when the caller
+    must stop.
+    """
+    stream = sys.stdout if writer else sys.stderr
+    with state.StateLock(state_path) as lock:
+        if lock.held:
+            yield
+            return
+        if lock.unavailable:
+            if writer:
+                print(
+                    "[ERROR] no lock is available on this build; "
+                    "refusing to write the cache without one",
+                    file=stream,
+                )
+            else:
+                print(
+                    "[WARN] no lock is available on this build; "
+                    "continuing without one",
+                    file=stream,
+                )
+                yield
+                return
+        else:
+            # The lock could not be taken: another run holds it, or the lock
+            # file could not be opened and it may still be held. Neither the
+            # roster nor the results can be trusted to stand still.
+            print(
+                "[ERROR] could not take the lock on " + str(state_path)
+                + "; another run may hold it",
+                file=stream,
+            )
+        raise _LockRefused()
+
+
 def cmd_plan(args):
     """Print the Phase 1 + Phase 2 plan."""
     data = _manifest()
@@ -68,7 +119,8 @@ def cmd_plan(args):
         target = _resolve_target(args)
         plan = discovery.plan(
             data, target, effort=args.effort,
-            override=_agents_override(args.agents), max_files=args.max_files,
+            override=_agents_override(args.agents, data),
+            max_files=args.max_files,
         )
     except ValueError as exc:
         print("[ERROR] " + str(exc))
@@ -93,38 +145,6 @@ def cmd_plan(args):
             file=sys.stderr,
         )
     return 0
-
-
-def _is_link_like(path):
-    """Return True for symlinks and, on Windows, directory reparse points.
-
-    A junction, a volume mount point and a cloud-placeholder folder are links.
-    A file reparse point that is not a symlink (an online-only placeholder) is
-    not: its bytes hydrate on read, so it is safe to open and copy. This
-    mirrors install.py:_is_link_like; the two copies must stay in step.
-    """
-    try:
-        if Path(path).is_symlink():
-            return True
-    except OSError:
-        pass
-    isjunction = getattr(os.path, "isjunction", None)
-    if isjunction is not None:
-        try:
-            if isjunction(str(path)):
-                return True
-        except OSError:
-            pass
-    try:
-        attrs = getattr(os.lstat(str(path)), "st_file_attributes", 0)
-    except OSError:
-        return False
-    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    directory = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0)
-    return bool(
-        reparse and directory
-        and attrs & reparse and attrs & directory
-    )
 
 
 def _stale_results(root, agent_ids):
@@ -324,7 +344,8 @@ def cmd_record(args):
         target = _resolve_target(args)
         plan = discovery.plan(
             data, target, effort=args.effort,
-            override=_agents_override(args.agents), max_files=args.max_files,
+            override=_agents_override(args.agents, data),
+            max_files=args.max_files,
         )
     except ValueError as exc:
         print("[ERROR] " + str(exc))
@@ -339,20 +360,11 @@ def cmd_record(args):
     # Record rewrites the whole state file from a snapshot it loads here, so
     # it must hold the same lock synthesize takes to credit a re-review.
     # Without it a credit written in between is silently overwritten.
-    with state.StateLock(state_path) as lock:
-        if not lock.held:
-            if lock.unavailable:
-                print(
-                    "[ERROR] no lock is available on this build; "
-                    "refusing to write the cache without one",
-                )
-            else:
-                print(
-                    "[ERROR] could not take the lock on " + str(state_path)
-                    + "; another run may hold it",
-                )
-            return 2
-        return _record_locked(args, data, plan, cache, state_path)
+    try:
+        with _state_lock(state_path, writer=True):
+            return _record_locked(args, data, plan, cache, state_path)
+    except _LockRefused:
+        return 2
 
 
 def _record_locked(args, data, plan, cache, state_path):
@@ -372,7 +384,7 @@ def _record_locked(args, data, plan, cache, state_path):
     archived = 0
     try:
         archived = _archive_results(
-            args.out, [agent["id"] for agent in data["agents"]], paths
+            args.out, manifest_mod.agent_ids(data), paths
         )
     except OSError as exc:
         print(f"[ERROR] could not archive stale results: {exc}")
@@ -388,8 +400,13 @@ def _record_locked(args, data, plan, cache, state_path):
         # that names another codebase is that codebase's history and starts
         # over.
         previous = current.data
+    # Every record starts a new run. A synthesis still holding the previous
+    # run's results must not credit them here: the roster can be identical,
+    # so this token is the only thing that tells the two runs apart. It is
+    # written by create's first save, not after it.
+    token = state.new_run_token()
     current = state.State.create(
-        state_path, plan["target"], args.skill_dir, args.effort
+        state_path, plan["target"], args.skill_dir, args.effort, token
     )
     if previous is not None:
         # A re-review counts only once synthesize emits its report; an
@@ -519,8 +536,14 @@ def _load_baseline(path):
     """Load a previous baseline JSON object for trend comparison."""
     if not path:
         return None
-    with open(path, encoding="utf-8-sig") as f:
-        data = json.load(f)
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except RecursionError:
+        # Not a ValueError: json.load raises it for a document nested past
+        # the interpreter limit. The caller reports a bad baseline as an
+        # invalid one, not as a traceback.
+        raise ValueError("baseline is nested too deeply: " + path)
     if not isinstance(data, dict):
         raise ValueError("baseline must be a JSON object: " + path)
     previous = data.get("tech_debt_hours")
@@ -540,8 +563,9 @@ def _load_baseline(path):
     return data
 
 
-def _persist_review_counter(cached, signature, target):
-    """Credit a completed re-review to the state file; return True on success.
+def _persist_review_counter(cached, signature, target, completed=None,
+                            run_token="", roster=None):
+    """Credit a completed re-review and the run's agents; True on success.
 
     Re-reads the file instead of saving the snapshot loaded before synthesis:
     a concurrent `record` may have rewritten the state, and saving the stale
@@ -555,6 +579,11 @@ def _persist_review_counter(cached, signature, target):
     concurrent run may have advanced it, and `snapshot + 1` would overwrite
     that review. The load and the save are held under one lock, so two
     syntheses cannot read the same count and each write its own increment.
+
+    ``run_token`` is the one this synthesis read. When the state now carries
+    a different one, a new run has started under this file: its agents have
+    not executed, so this run's results must not be recorded as its
+    completions. The re-review still happened, so its count advances.
     """
     with state.StateLock(cached.path) as lock:
         if not lock.held:
@@ -575,11 +604,14 @@ def _persist_review_counter(cached, signature, target):
                     file=sys.stderr,
                 )
             return False
-        return _credit_review(cached.path, signature, target)
+        return _credit_review(
+            cached.path, signature, target, completed, run_token, roster
+        )
 
 
-def _credit_review(state_path, signature, target):
-    """Advance the re-review counter in a freshly loaded state file."""
+def _credit_review(state_path, signature, target, completed=None,
+                   run_token="", roster=None):
+    """Advance the re-review counter and record ingested agents."""
     try:
         fresh = state.State.load(state_path)
         if fresh is None:
@@ -598,11 +630,29 @@ def _credit_review(state_path, signature, target):
             file=sys.stderr,
         )
         return False
+    if completed is not None and fresh.data.get("run_token") != run_token:
+        # A record for the same target may have started a new run while this
+        # synthesis was running. Crediting the old run's agents into it
+        # would mark agents the new run has not executed as complete and the
+        # rest as failed, which can pass the Phase-2 gate with no results on
+        # disk. The roster cannot tell the runs apart, because Quick Mode
+        # plans the same ids again, so the token decides. The count still
+        # moves: this review reached the user either way.
+        print(
+            "[WARN] state now belongs to a new run; agents not credited",
+            file=sys.stderr,
+        )
+        completed = None
     if fresh.data.get("last_synth_signature") != signature:
         fresh.data["re_review_count"] = (
             fresh.data.get("re_review_count", 0) + 1
         )
     fresh.data["last_synth_signature"] = signature
+    if completed is not None:
+        # A successful synthesis is what makes a planned agent "completed":
+        # the orchestrator runs agents outside ccr, so only this ingestion
+        # can make completion_ratio and the resume check tell the truth.
+        fresh.record_agents(completed, save=False, roster=roster)
     try:
         fresh.save()
     except OSError as exc:
@@ -717,63 +767,86 @@ def cmd_synthesize(args):
     # protects, and a roster read before it can be replaced by a concurrent
     # record.
     state_path = cache / "ccr-state.json"
-    with state.StateLock(state_path) as lock:
-        if not lock.held:
-            if lock.unavailable:
-                # No run can hold a lock on this build, so nothing can be
-                # moving the results underneath this run.
-                print(
-                    "[WARN] no lock is available on this build; "
-                    "continuing without one",
-                    file=sys.stderr,
-                )
-            else:
-                # The lock could not be taken: another run holds it, or the
-                # lock file could not be opened and it may still be held.
-                # The roster and the results are being changed underneath
-                # this run, so a report built here could go out without a
-                # domain. Refuse instead of emitting it.
-                print(
-                    "[ERROR] could not take the lock on " + str(state_path)
-                    + "; another run may hold it",
-                    file=sys.stderr,
-                )
-                return 2
-        try:
-            cached = _cache_state(args.cache)
-        except (OSError, ValueError) as exc:
-            print(f"[ERROR] invalid state in {args.cache}: {exc}")
-            return 2
-        try:
-            planned = _resolve_planned(
-                args, cached, manifest=data,
-                valid_ids={agent["id"] for agent in data["agents"]},
-            )
-        except ValueError as exc:
-            print("[ERROR] " + str(exc))
-            return 2
-        if not planned:
-            print("[ERROR] no agent results found in " + args.cache)
-            return 2
+    try:
+        with _state_lock(state_path, writer=False):
+            loaded = _load_synthesis_inputs(args, data)
+    except _LockRefused:
+        return 2
+    if loaded is None:
+        return 2
+    return _emit_synthesis(args, data, loaded)
 
-        effort, target, facts, re_review_count, counted_state = (
-            _synthesis_context(args, cached)
+
+def _load_synthesis_inputs(args, data):
+    """Read the roster and results under the lock. None when it cannot.
+
+    Only the read happens here. Crediting the re-review takes the same lock
+    again, so it must happen after this section ends: a second claim on the
+    lock from inside it would be refused and the review would never count.
+    """
+    try:
+        cached = _cache_state(args.cache)
+    except (OSError, ValueError) as exc:
+        print(f"[ERROR] invalid state in {args.cache}: {exc}")
+        return None
+    # The token names the run this synthesis read. Captured here, under the
+    # same lock, and compared again at credit time after that lock is gone.
+    run_token = cached.data.get("run_token") if cached is not None else ""
+    if not isinstance(run_token, str):
+        run_token = ""
+    try:
+        planned = _resolve_planned(
+            args, cached, manifest=data,
+            valid_ids=set(manifest_mod.agent_ids(data)),
         )
-        gate_known = _gate_is_known(args, cached)
-        if not gate_known:
-            print(
-                "[WARN] planned agent set unknown (no state, no --agents); "
-                "completion gate skipped",
-                file=sys.stderr,
-            )
+    except ValueError as exc:
+        print("[ERROR] " + str(exc))
+        return None
+    if not planned:
+        print("[ERROR] no agent results found in " + args.cache)
+        return None
 
-        try:
-            results, completed = _load_synthesis_results(args, planned)
-        except (OSError, ValueError) as exc:
-            print("[ERROR] " + str(exc))
-            return 2
+    effort, target, facts, re_review_count, counted_state = (
+        _synthesis_context(args, cached)
+    )
+    gate_known = _gate_is_known(args, cached)
+    if not gate_known:
+        print(
+            "[WARN] planned agent set unknown (no state, no --agents); "
+            "completion gate skipped",
+            file=sys.stderr,
+        )
+
+    try:
+        results, completed = _load_synthesis_results(args, planned)
+    except (OSError, ValueError) as exc:
+        print("[ERROR] " + str(exc))
+        return None
+    return {
+        "planned": planned,
+        "results": results,
+        "completed": completed,
+        "effort": effort,
+        "target": target,
+        "facts": facts,
+        "re_review_count": re_review_count,
+        "counted_state": counted_state,
+        "run_token": run_token,
+        "gate_known": gate_known,
+        # --agents names the part of the roster this synthesis covers. The
+        # credit step must not mark the rest failed: they were not asked for.
+        "credit_roster": planned if args.agents else None,
+    }
+
+
+def _emit_synthesis(args, data, loaded):
+    """Gate, synthesize and write the report. Returns an exit code."""
+    planned = loaded["planned"]
+    results = loaded["results"]
+    completed = loaded["completed"]
+    target = loaded["target"]
     gate_error = _check_completion_gate(
-        data, effort, planned, completed, gate_known, args
+        data, loaded["effort"], planned, completed, loaded["gate_known"], args
     )
     if gate_error is not None:
         print("[ERROR] " + str(gate_error))
@@ -789,8 +862,8 @@ def cmd_synthesize(args):
     try:
         model = pipeline.synthesize(
             data, results, planned, completed=completed, target=target,
-            facts=facts, baseline=baseline,
-            re_review_count=re_review_count,
+            facts=loaded["facts"], baseline=baseline,
+            re_review_count=loaded["re_review_count"],
         )
     except ValueError as exc:
         print("[ERROR] " + str(exc))
@@ -801,9 +874,11 @@ def cmd_synthesize(args):
     except (OSError, UnicodeError, ValueError) as exc:
         print("[ERROR] could not write report: " + str(exc))
         return 2
+    counted_state = loaded["counted_state"]
     if code == 0 and counted_state is not None:
         _persist_review_counter(
-            counted_state, _results_signature(results), target
+            counted_state, _results_signature(results), target, completed,
+            loaded["run_token"], loaded["credit_roster"]
         )
     return code
 
@@ -811,7 +886,7 @@ def cmd_synthesize(args):
 def cmd_validate_results(args):
     """Check agent result files without synthesizing a report."""
     data = _manifest()
-    agent_ids = {agent["id"] for agent in data["agents"]}
+    agent_ids = set(manifest_mod.agent_ids(data))
     if args.agents:
         try:
             planned = list(dict.fromkeys(
@@ -846,6 +921,14 @@ def cmd_validate_results(args):
     raw, kept, _rejected, malformed = pipeline.ingest_results(
         data, results, completed
     )
+    _print_validation(_validation_rows(completed, kept, malformed), args.json)
+    if pipeline.malformed_exceeded(len(raw), len(malformed)):
+        return 1
+    return 0
+
+
+def _validation_rows(completed, kept, malformed):
+    """Count valid and malformed findings per completed agent."""
     per_agent_malformed = {}
     for item in malformed:
         agent_id = item.get("agent")
@@ -861,22 +944,24 @@ def cmd_validate_results(args):
     by_agent = {row["agent"]: row for row in rows}
     for item in findings_mod.dedup(kept):
         by_agent[item["agent"]]["valid"] += 1
+    return rows
+
+
+def _print_validation(rows, as_json):
+    """Write the per-agent validation table as JSON or one line per agent."""
     total_valid = sum(row["valid"] for row in rows)
-    total_malformed = len(malformed)
-    if args.json:
+    total_malformed = sum(row["malformed"] for row in rows)
+    if as_json:
         print(json.dumps({
             "agents": rows,
             "valid": total_valid,
             "malformed": total_malformed,
         }, indent=2, sort_keys=True))
-    else:
-        for row in rows:
-            print(f"[VALIDATE] {row['agent']}: {row['valid']} valid, "
-                  f"{row['malformed']} malformed")
-        print(f"[VALIDATE] {total_valid} valid, {total_malformed} malformed")
-    if pipeline.malformed_exceeded(len(raw), total_malformed):
-        return 1
-    return 0
+        return
+    for row in rows:
+        print(f"[VALIDATE] {row['agent']}: {row['valid']} valid, "
+              f"{row['malformed']} malformed")
+    print(f"[VALIDATE] {total_valid} valid, {total_malformed} malformed")
 
 
 def cmd_eval(args):

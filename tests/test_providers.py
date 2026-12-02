@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from ccr import manifest as manifest_mod
 from ccr import providers
@@ -162,6 +163,49 @@ class TestLoadResults(unittest.TestCase):
             providers.load_result(self.dir / "security.json", "security")
 
 
+class TestResultPassEconomy(unittest.TestCase):
+    """One pass reads the cache once, not once per agent and per question."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.names = ["security", "architecture", "testing"]
+        for agent_id in self.names:
+            (self.dir / (agent_id + ".json")).write_text(
+                json.dumps({"findings": []}), encoding="utf-8"
+            )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_load_results_lists_and_parses_one_time_each(self):
+        listings = []
+        reads = []
+        real_paths = providers._result_paths
+        real_read = providers._read_json
+
+        def counting_paths(root):
+            listings.append(root)
+            return real_paths(root)
+
+        def counting_read(path):
+            reads.append(str(path))
+            return real_read(path)
+
+        with mock.patch.object(providers, "_result_paths", counting_paths), \
+                mock.patch.object(providers, "_read_json", counting_read):
+            results = providers.load_results(self.dir, self.names)
+        self.assertEqual(sorted(results), sorted(self.names))
+        # The directory is listed for the whole call, and each result file
+        # is parsed once, however many agents were asked for and however many
+        # questions the loader has to answer about each file.
+        self.assertEqual(len(listings), 1)
+        self.assertEqual(len(reads), len(self.names))
+        self.assertEqual(
+            sorted(reads), sorted(str(self.dir / (n + ".json")) for n in self.names)
+        )
+
+
 class TestRecordedProvider(unittest.TestCase):
     """Fixture replay provider."""
 
@@ -278,6 +322,44 @@ class TestResultDiscovery(unittest.TestCase):
         self.assertEqual(providers.find_result(self.dir, "architecture").name,
                          "phase_architecture.json")
 
+    def test_a_deeply_nested_stray_file_does_not_abort_the_scan(self):
+        # A document nested past the interpreter limit used to raise
+        # RecursionError; since Python 3.14 the parser reads it instead. A
+        # stray file in the cache must be skipped either way: one unreadable
+        # neighbour must not hide the agent result the caller asked for.
+        self._write("phase_security.json", {"findings": []})
+        self._write_raw("deep.json", "[" * 20000 + "]" * 20000)
+        found = providers.discover_results(self.dir)
+        self.assertEqual([agent_id for agent_id, _ in found], ["security"])
+
+    def test_a_bare_list_is_not_a_result(self):
+        # An agent result is a JSON object. A list under a bare name parses
+        # fine on every interpreter, so this pins the rule the deep-document
+        # case only reaches on 3.14+.
+        self._write("phase_security.json", {"findings": []})
+        self._write("notes.json", [])
+        found = providers.discover_results(self.dir)
+        self.assertEqual([agent_id for agent_id, _ in found], ["security"])
+
+    def test_loading_parses_only_the_names_it_was_asked_for(self):
+        # The state and baseline sit beside the results and end in .json. An
+        # unrelated artifact must not be read in full before its name
+        # disqualifies it.
+        self._write("phase_security.json", {"findings": [], "score": 9})
+        self._write("ccr-state.json", {"agents_planned": []})
+        self._write("previous.json", {"large": "padding"})
+        parsed = []
+        original = providers._read_json
+
+        def spy(path):
+            parsed.append(Path(path).name)
+            return original(path)
+
+        with mock.patch.object(providers, "_read_json", spy):
+            results = providers.load_results(self.dir, ["security"])
+        self.assertEqual(list(results), ["security"])
+        self.assertEqual(parsed, ["phase_security.json"])
+
     def test_malformed_canonical_result_is_discovered_not_skipped(self):
         # validate-results must be able to name a broken result instead of
         # calling it missing.
@@ -318,6 +400,20 @@ class TestResultDiscovery(unittest.TestCase):
         # it is not read as the agent's result even under the agent's name.
         self._write("security.json", {"report": {"findings": []}})
         self.assertIsNone(providers.find_result(self.dir, "security"))
+
+    def test_a_document_shaped_result_is_rejected_by_the_loader(self):
+        # Discovery skips a file that carries a document key and no
+        # result-identity key, so the loader must refuse the same bytes:
+        # accepting them let validation pass what the scan had skipped, and
+        # synthesis then reported a document as an agent result.
+        self._write(
+            "security.json", {"findings": [], "overall_health": "GREEN"}
+        )
+        path = self.dir / "security.json"
+        with self.assertRaises(ValueError) as ctx:
+            providers.load_result(path, "security")
+        self.assertIn("pipeline document", str(ctx.exception))
+        self.assertIn("security.json", str(ctx.exception))
 
     def test_a_bare_result_with_an_extra_field_is_found(self):
         # load_result accepts a result that carries more than the three

@@ -84,6 +84,24 @@ class TestReviewFindings(unittest.TestCase):
         self.assertEqual(kept[0]["da_verdict"], "REJECTED")
         self.assertEqual(kept[0]["weasel_word"], "weasel word: might")
 
+    def test_weasel_phrase_in_the_anchor_does_not_demote_the_finding(self):
+        # A directory name can carry a weasel phrase. The anchor is a
+        # location, not a claim: scanning it demoted a CONFIRMED CRITICAL to
+        # QUESTIONABLE, which is outside ROADMAP_VERDICTS, so the finding was
+        # dropped from the roadmap and from tech debt. The phrase is spelled
+        # with a space so it matches WEASEL_PATTERNS: "could_potentially"
+        # has no word boundary before "potentially" and never matched.
+        anchored = (
+            "[src/could potentially/app.py:7] — session token is "
+            "logged → any reader gets the token"
+        )
+        kept, rejected = f.review_findings([
+            make(anchored, verdict="CONFIRMED", severity="CRITICAL"),
+        ])
+        self.assertEqual(rejected, [])
+        self.assertEqual(kept[0]["da_verdict"], "CONFIRMED")
+        self.assertNotIn("weasel_word", kept[0])
+
     def test_weasel_does_not_hide_an_anchor_rejection(self):
         kept, rejected = f.review_findings([make("might fail")])
         self.assertEqual(kept, [])

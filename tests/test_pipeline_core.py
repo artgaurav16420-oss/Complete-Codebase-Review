@@ -79,6 +79,20 @@ class TestCompletion(unittest.TestCase):
             pipeline.check_completion(self.manifest, "max", [], []), 0.0
         )
 
+    def test_gate_and_state_share_one_ratio_rule(self):
+        # The state file and the synthesis gate answer the same question with
+        # the same dedupe-and-filter rule. Pinning them to one number keeps a
+        # change to either side from drifting the other.
+        from ccr import state as state_mod
+
+        planned = ["security", "security", "architecture", "testing", "docs"]
+        completed = ["security", "security", "architecture", "testing", "ghost"]
+        ratio = pipeline.check_completion(
+            self.manifest, "max", planned, completed
+        )
+        self.assertAlmostEqual(ratio, 0.75)
+        self.assertAlmostEqual(state_mod.completed_ratio(planned, completed), ratio)
+
 
 class TestSynthesize(unittest.TestCase):
     """Model assembly."""

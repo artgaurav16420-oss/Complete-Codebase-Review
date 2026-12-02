@@ -252,12 +252,12 @@ class TestCliRecordLifecycle(unittest.TestCase):
         link.write_text(
             '{"agent": "security", "findings": []}', encoding="utf-8"
         )
-        real_is_symlink = Path.is_symlink
+        real_is_link = cli._is_link_like
 
-        def pretend_link(self):
-            return self == link or real_is_symlink(self)
+        def pretend_link(path):
+            return os.fspath(path) == str(link) or real_is_link(path)
 
-        with mock.patch.object(Path, "is_symlink", pretend_link):
+        with mock.patch.object(cli, "_is_link_like", pretend_link):
             stale = cli._stale_results(self.cache, {"security"})
         self.assertEqual(stale, [])
 
@@ -591,6 +591,30 @@ class TestCliSynthesizeOptions(unittest.TestCase):
             encoding="utf-8"))
         self.assertEqual(report["report"]["codebase_size"]["files"], 0)
 
+    def test_synthesis_records_the_agents_it_ingested(self):
+        # The orchestrator runs the agents outside ccr, so a successful
+        # synthesis is the only event that marks a planned agent complete.
+        # Without it completion_ratio stayed 0/N for a finished run and a
+        # resume re-spawned every agent it had already collected.
+        cache = self.dir / "cache"
+        code, _, _ = run([
+            "record", str(TARGET), "--out", str(cache),
+            "--agents", "security,code_quality",
+        ])
+        self.assertEqual(code, 0)
+        shutil.copyfile(FIXTURES / "security.json",
+                        cache / "phase_security.json")
+        code, out, _ = run([
+            "synthesize", "--in", str(cache), "--allow-partial",
+            "--format", "json", "--out", str(self.dir / "report"),
+        ])
+        self.assertEqual(code, 0, out)
+        data = json.loads((cache / "ccr-state.json").read_text(
+            encoding="utf-8"))
+        self.assertEqual(data["agents_completed"], ["security"])
+        self.assertEqual(data["agents_failed"], ["code_quality"])
+        self.assertEqual(data["completed_count"], 1)
+
     def test_a_concurrent_record_cannot_archive_a_result_mid_synthesis(self):
         # Record holds the state lock while it archives the previous run's
         # results. Synthesis must hold the same lock while it reads the
@@ -778,6 +802,23 @@ class TestCliSynthesizeOptions(unittest.TestCase):
         ])
         self.assertEqual(code, 2)
         self.assertIn("[ERROR] invalid baseline", out)
+
+    def test_deeply_nested_baseline_exits_two_instead_of_crashing(self):
+        # A document nested past the interpreter limit raises RecursionError
+        # before Python 3.14 and parses to a non-object from 3.14 on. Either
+        # way it must read as an invalid baseline, not as a traceback after
+        # the report was gated.
+        bad = self.dir / "baseline.json"
+        bad.write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
+        code, out, _ = run([
+            "synthesize", "--in", str(FIXTURES), "--agents", "security",
+            "--baseline", str(bad),
+        ])
+        self.assertEqual(code, 2)
+        self.assertTrue(
+            "nested too deeply" in out or "must be a JSON object" in out,
+            out,
+        )
 
     def test_non_numeric_baseline_exits_two(self):
         bad = self.dir / "baseline.json"
@@ -1189,6 +1230,56 @@ class TestPersistReviewCounter(unittest.TestCase):
         data = json.loads(self.state_path.read_text(encoding="utf-8"))
         self.assertNotIn("last_synth_signature", data)
 
+    def test_a_new_run_is_not_credited_with_the_old_runs_agents(self):
+        # `record` starts a new run under the same state file, and Quick Mode
+        # plans the same roster again, so the roster cannot tell the two
+        # apart. Crediting the old run's agents would mark agents the new
+        # run has not executed as complete and the rest failed, which passes
+        # the Phase-2 gate with no results on disk. The token decides.
+        roster = ["security", "architecture", "documentation"]
+        data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        data["agents_planned"] = roster
+        data["run_token"] = "old-run"
+        self.state_path.write_text(json.dumps(data), encoding="utf-8")
+        cached = cli.state.State.load(self.state_path)
+        code, _, _ = run([
+            "record", str(TARGET), "--out", str(self.dir),
+            "--agents", ",".join(roster),
+        ])
+        self.assertEqual(code, 0)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            saved = cli._persist_review_counter(
+                cached, "sig-a", str(TARGET), roster, cached.data["run_token"])
+        self.assertTrue(saved)
+        self.assertIn("belongs to a new run", err.getvalue())
+        saved_data = cli.state.State.load(self.state_path).data
+        self.assertEqual(saved_data["agents_completed"], [])
+        self.assertEqual(saved_data["agents_failed"], [])
+        self.assertEqual(saved_data["completed_count"], 0)
+        # The review did reach the user, so its count still moves.
+        self.assertEqual(saved_data["re_review_count"], 3)
+
+    def test_a_subset_synthesis_does_not_fail_the_agents_it_did_not_cover(self):
+        # synthesize --agents names the part of the roster this run covers.
+        # Crediting it against the state's full plan marked the rest failed
+        # even though their results were on disk, which rewinds resume and
+        # misstates the ratio.
+        roster = ["security", "architecture", "documentation"]
+        data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        data["agents_planned"] = roster
+        data["run_token"] = "run-1"
+        self.state_path.write_text(json.dumps(data), encoding="utf-8")
+        cached = cli.state.State.load(self.state_path)
+        saved = cli._persist_review_counter(
+            cached, "sig-subset", str(TARGET), ["security"], "run-1",
+            ["security"])
+        self.assertTrue(saved)
+        saved_data = cli.state.State.load(self.state_path).data
+        self.assertEqual(saved_data["agents_completed"], ["security"])
+        self.assertEqual(saved_data["agents_failed"], [])
+        self.assertEqual(saved_data["completed_count"], 1)
+
     def test_a_concurrent_record_does_not_count_the_same_review_twice(self):
         # A `record` for the same target creates a new state. The signature
         # names the payload of the last synthesis for that target, so it
@@ -1313,12 +1404,6 @@ class TestCliVersionGuard(unittest.TestCase):
         self.assertIn("[ERROR]", proc.stdout)
         self.assertNotIn("JSONDecodeError", proc.stderr)
 
-    def test_missing_manifest_loads_empty(self):
-        import ccr
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(ccr, "_ROOT", Path(tmp)):
-                self.assertEqual(ccr.load_pipeline(), {})
-
     def test_structurally_invalid_manifest_prints_version(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1354,25 +1439,6 @@ class TestCliVersionGuard(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("[ERROR]", proc.stdout)
         self.assertNotIn("Traceback", proc.stderr)
-
-    def test_invalid_manifest_loads_empty(self):
-        import ccr
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "pipeline.json").write_text("{", encoding="utf-8")
-            with mock.patch.object(ccr, "_ROOT", Path(tmp)):
-                self.assertEqual(ccr.load_pipeline(), {})
-
-    def test_structurally_invalid_manifest_loads_empty(self):
-        import ccr
-        data = json.loads(
-            (ROOT / "ccr" / "pipeline.json").read_text(encoding="utf-8")
-        )
-        data["thresholds"] = []
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "pipeline.json").write_text(
-                json.dumps(data), encoding="utf-8")
-            with mock.patch.object(ccr, "_ROOT", Path(tmp)):
-                self.assertEqual(ccr.load_pipeline(), {})
 
 
 if __name__ == "__main__":

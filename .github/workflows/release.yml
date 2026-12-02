@@ -53,8 +53,10 @@ jobs:
           python -m coverage json -o coverage.json
           python tools/coverage_floor.py coverage.json
 
-      - name: Bash contract checks
-        run: bash test.sh --skill-checks-only
+      - name: Bash test suite
+        # The full script, not only its skill checks: this is the documented
+        # `make test` entry point and its other half must run somewhere.
+        run: bash test.sh
 
   windows-test:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -141,9 +143,44 @@ jobs:
       - name: Eval harness
         run: python -m ccr eval
 
-  build:
-    needs: [test, windows-test, matrix-test]
+  verify-tag:
+    # The tag alone must not be enough to publish: a v* tag pushed from an
+    # unmerged feature branch would otherwise mint a release for code no pull
+    # request ever reviewed or no matrix ever tested.
     if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Tagged commit is on the default branch
+        # checkout ran with persist-credentials: false, so the remote has no
+        # stored token. Name it here: an unauthenticated fetch would work on
+        # this public repository and fail the moment it is made private.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --no-tags \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "::error::tag $GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main"
+            exit 1
+          fi
+          echo "[SUCCESS] $GITHUB_SHA is on main"
+
+  build:
+    needs: [verify-tag, test, windows-test, matrix-test]
+    if: startsWith(github.ref, 'refs/tags/v')
+    # A protected environment puts the publishing job behind a required
+    # reviewer and a deployment branch rule, so publish rights are not implied
+    # by push access to the repository.
+    environment: release
     permissions:
       contents: write
       id-token: write
@@ -192,12 +229,25 @@ jobs:
         run: python -m build
 
       - name: Install built wheel and smoke-test
+        # --version is answered before any subcommand runs, so it does not
+        # prove the wheel carries ccr/pipeline.json. plan loads the manifest.
         run: |
           python -m venv .release-venv
           .release-venv/bin/python -m pip install dist/*.whl
           output="$(.release-venv/bin/ccr --version)"
           test -n "$output" || { echo "ERROR: ccr --version printed nothing"; exit 1; }
-          echo "[SUCCESS] Installed wheel reports: $output"
+          .release-venv/bin/ccr plan . --json > wheel-plan.json
+          python -c "import json; data = json.load(open('wheel-plan.json', encoding='utf-8')); assert data['agents'], 'wheel plan listed no agents'"
+          echo "[SUCCESS] Installed wheel reports: $output and runs ccr plan"
+
+      - name: Install and exercise the sdist
+        # The sdist is published next to the wheel, so it must install and run.
+        run: |
+          python -m venv .sdist-venv
+          .sdist-venv/bin/python -m pip install dist/*.tar.gz
+          .sdist-venv/bin/ccr plan . --json > sdist-plan.json
+          python -c "import json; data = json.load(open('sdist-plan.json', encoding='utf-8')); assert data['agents'], 'sdist plan listed no agents'"
+          echo "[SUCCESS] sdist installs and runs ccr plan"
 
       - name: Write checksums
         run: |

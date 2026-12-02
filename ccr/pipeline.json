@@ -7,6 +7,7 @@
       "description": "Execution effort. Set to `min` for Quick Mode."
     },
     {
+      "key": "timeout",
       "name": "CODE_REVIEW_TIMEOUT_SEC",
       "default": "900",
       "description": "Agent timeout in seconds."
@@ -27,6 +28,7 @@
       "description": "Baseline JSON file name."
     },
     {
+      "key": "agents",
       "name": "CODE_REVIEW_AGENTS",
       "default": "(all applicable)",
       "description": "Comma-separated agent names to run. Defaults to all 14, filtered by project dimensions."
