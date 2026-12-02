@@ -356,10 +356,14 @@ class State:
                     completed.append(agent_id)
                 else:
                     failed.append(agent_id)
-            # Unselected ids keep the entries they already had, and a
-            # hand-edited file can repeat one. completion_ratio counts
-            # distinct ids, so the stored buckets must too, or
+            # Unselected ids keep the entries they already had, so a stale
+            # entry outside the plan survives the loop, and a hand-edited
+            # file can repeat one. completion_ratio counts distinct ids
+            # that the plan names, so the stored buckets must too, or
             # completed_count reports progress the ratio does not.
+            if plan:
+                completed = [a for a in completed if a in plan]
+                failed = [a for a in failed if a in plan]
             self.data["agents_completed"] = list(dict.fromkeys(completed))
             self.data["agents_failed"] = list(dict.fromkeys(failed))
         self.data["completed_count"] = len(self.data["agents_completed"])

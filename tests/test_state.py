@@ -398,6 +398,16 @@ class TestAgents(unittest.TestCase):
         self.assertEqual(self.state.data["completed_count"], 2)
         self.assertAlmostEqual(self.state.completion_ratio(), 2 / 3)
 
+    def test_a_stale_completion_outside_the_plan_is_not_counted(self):
+        # The narrowed path carries the buckets forward for unselected ids,
+        # so an id the plan never named survives it. completion_ratio drops
+        # it, so completed_count must not report it.
+        self.state.data["agents_completed"] = ["ghost"]
+        self.state.record_agents(["security"], roster=["security"])
+        self.assertEqual(self.state.data["agents_completed"], ["security"])
+        self.assertEqual(self.state.data["completed_count"], 1)
+        self.assertAlmostEqual(self.state.completion_ratio(), 1 / 3)
+
     def test_record_agents_leaves_an_unknown_roster_alone(self):
         # An empty roster is unknown, not zero: completion_ratio falls back to
         # total_agents there, and rewriting the buckets from a roster that
