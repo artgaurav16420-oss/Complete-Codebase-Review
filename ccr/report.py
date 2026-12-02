@@ -137,9 +137,10 @@ def _count(value):
     The size facts travel through ``ccr-state.json``, which sits in the cache
     directory and is not trusted input: a string there would otherwise be
     interpolated into the Executive Summary table and could close the table or
-    inject Markdown of its own.
+    inject Markdown of its own. A negative number is not a count either, so it
+    renders as zero rather than as a size the codebase cannot have.
     """
-    if isinstance(value, bool) or not isinstance(value, int):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return "0"
     return str(value)
 

@@ -1858,9 +1858,9 @@ class TestInstallEscapedSymlinkValidation(unittest.TestCase):
         self.assertTrue((self.outside / "secret.txt").exists())
 
     def test_cleanup_does_not_follow_a_linked_skill_root(self):
-        # The skill tree itself is a link. rmtree follows a junction on
-        # Windows, so refusing the install must remove the link and leave
-        # the tree it names, not delete the tree the link points at.
+        # The skill tree itself is a link. rmtree has not traversed a
+        # Windows junction since 3.8, so the refusal must remove the link
+        # and leave the tree it names; the assertions below pin both.
         target = self.root / "target"
         (target / "skills").mkdir(parents=True)
         (target / "SKILL.md").write_text("name: test", encoding="utf-8")

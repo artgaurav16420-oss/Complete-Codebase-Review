@@ -14,6 +14,15 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 STEP_START = re.compile(r"(?m)^      - ")
+SKIP_LINE = re.compile(
+    r"(?m)^\s+(?:if:\s*(?:false|\$\{\{\s*false\s*\}\})\s*$"
+    r"|continue-on-error:\s*true\s*$)"
+)
+
+
+def step_is_skipped(block):
+    """Return True when a step is disabled or allowed to fail."""
+    return bool(SKIP_LINE.search(block))
 
 
 def step_blocks(text):
@@ -81,9 +90,18 @@ class TestTotalCoverageGate(unittest.TestCase):
             )
         ]
         self.assertEqual(len(steps), 1, "coverage report step not unique")
-        step = steps[0]
-        self.assertNotRegex(step, r"(?m)^\s+if:\s*false\s*$")
-        self.assertNotRegex(step, r"(?m)^\s+continue-on-error:\s*true\s*$")
+        self.assertFalse(
+            step_is_skipped(steps[0]), "coverage report step is skipped"
+        )
+
+    def test_each_skip_form_is_recognised(self):
+        # GitHub accepts the bare and the expression form of a false
+        # condition, and a tolerated step never fails the job either.
+        body = "- name: x\n  run: python -m coverage report\n"
+        for line in ("if: false", "if: ${{ false }}",
+                     "continue-on-error: true"):
+            self.assertTrue(step_is_skipped(body + "  " + line + "\n"), line)
+        self.assertFalse(step_is_skipped(body))
 
 
 ENV_LITERAL = re.compile(r"\$\{(CODE_REVIEW_[A-Z0-9_]+)(?::-[^}]*)?\}")
@@ -124,7 +142,14 @@ class TestMainPushIsNeverReplaced(unittest.TestCase):
         text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         group = re.search(r"(?m)^\s+group:\s*(.+)$", text)
         self.assertIsNotNone(group, "no concurrency group in ci.yml")
-        self.assertIn("github.sha", group.group(1))
+        expression = group.group(1)
+        # sha alone keeps main pushes apart, but it also gives every commit
+        # of a pull request its own group, so a superseded PR run is never
+        # cancelled. The ref keeps PR runs together and the push arm is
+        # what separates main pushes.
+        self.assertIn("github.ref", expression)
+        self.assertIn("github.sha", expression)
+        self.assertIn("'push'", expression)
         self.assertNotIn("queue:", text)
 
     def test_pull_requests_still_cancel_their_superseded_runs(self):

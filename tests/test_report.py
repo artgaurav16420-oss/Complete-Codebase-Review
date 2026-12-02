@@ -318,6 +318,19 @@ class TestMarkdown(unittest.TestCase):
             "0 files, 3 languages, 0 top-level modules", md,
         )
 
+    def test_executive_summary_refuses_a_negative_size_fact(self):
+        # A negative integer is well-typed but cannot be a file count, and
+        # the summary is read as fact, not as a hint.
+        bad = copy.deepcopy(self.model)
+        bad["codebase_size"] = {
+            "files": -4,
+            "languages": 3,
+            "modules": 0,
+        }
+        md = report_mod.render_markdown(bad)
+        self.assertIn("0 files, 3 languages, 0 top-level modules", md)
+        self.assertNotIn("-4 files", md)
+
     def test_internal_validator_rejects_missing_section(self):
         broken = self.md.replace("## Agent Status", "")
         self.assertTrue(report_mod.validate_markdown(broken))

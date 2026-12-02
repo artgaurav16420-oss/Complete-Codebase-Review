@@ -137,6 +137,12 @@ def _apply_defaults(data):
         data["re_review_count"] = int(data.get("re_review_count") or 0)
     except (TypeError, ValueError, OverflowError):
         data["re_review_count"] = 0
+    # A null token is the legacy empty token, not a distinct run. The
+    # synthesis credit step compares this value after normalizing its own
+    # read to "", so leaving None here makes a valid state look like a
+    # newer run and refuses to credit the agents it just synthesized.
+    if not isinstance(data.get("run_token"), str):
+        data["run_token"] = ""
 
 
 def new_run_token():

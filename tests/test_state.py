@@ -76,6 +76,21 @@ class TestStateLifecycle(unittest.TestCase):
             state.State.load(self.path).data["run_token"], "tok"
         )
 
+    def test_a_null_run_token_loads_as_the_legacy_empty_token(self):
+        # synthesize normalizes its own read of the token to "" and only
+        # compares, so a null kept as None would read as a different run
+        # and refuse to credit a state it had just synthesized.
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({
+            "target_dir": str(Path(self.tmp.name).resolve()),
+            "current_phase": 1,
+            "phase_gates": {},
+            "agents_planned": ["security"],
+            "run_token": None,
+        }), encoding="utf-8")
+        loaded = state.State.load(self.path)
+        self.assertEqual(loaded.data["run_token"], "")
+
     def test_no_temp_file_left_behind(self):
         state.State.create(self.path, self.tmp.name)
         self.assertEqual(list(self.path.parent.glob("*.tmp")), [])
