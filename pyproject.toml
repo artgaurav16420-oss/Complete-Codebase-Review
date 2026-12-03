@@ -40,7 +40,7 @@ classifiers = [
 # coverage 7.14 requires Python 3.10; the 3.9 leg takes the last release that
 # still supports it, so the pin is scoped by interpreter.
 test = [
-    "coverage==7.14.1; python_version >= '3.10'",
+    "coverage==7.16.2; python_version >= '3.10'",
     "coverage==7.10.7; python_version < '3.10'",
 ]
 build = [
