@@ -103,10 +103,12 @@ class TestTotalCoverageGate(unittest.TestCase):
             text = (WORKFLOWS / filename).read_text(encoding="utf-8")
             # The step runs a multi-line block, so the invocation sits on
             # its own line under `run: |`, not on the run line itself.
+            # Both forms must invoke python: `run: echo coverage_floor.py`
+            # names the script without ever running the floor.
             steps = [
                 block for block in step_blocks(text)
                 if re.search(
-                    r"(?m)^\s+run:.*coverage_floor\.py"
+                    r"(?m)^\s+run:\s*python\b[^\n]*coverage_floor\.py"
                     r"|^\s+python\b[^\n]*coverage_floor\.py", block)
             ]
             with self.subTest(file=filename):

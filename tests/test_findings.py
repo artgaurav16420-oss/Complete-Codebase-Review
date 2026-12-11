@@ -727,9 +727,15 @@ class TestOverlaps(unittest.TestCase):
         # Oracle for the indexed candidate search in find_overlaps: the
         # plain sequential scan over every prior group, first match wins.
         # The index must return exactly the groups that scan joins.
-        saved = f.OVERLAP_THRESHOLD
-        self.addCleanup(
-            f.set_calibration, {"overlap_threshold": saved})
+        # set_calibration resets omitted keys to the engine defaults, so
+        # saving only the overlap threshold would leave the other two
+        # constants reset for later tests. Save and restore all three.
+        saved = {
+            "overlap_threshold": f.OVERLAP_THRESHOLD,
+            "large_fix_hours": f.LARGE_FIX_HOURS,
+            "quick_win_cap_hours": f.QUICK_WIN_CAP_HOURS,
+        }
+        self.addCleanup(f.set_calibration, saved)
         f.set_calibration({"overlap_threshold": 0.6})
         rng = random.Random(20261211)
         vocab = [
