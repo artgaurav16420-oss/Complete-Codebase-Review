@@ -37,13 +37,20 @@ def create_directory_link(link, target):
         # A separate argv element per argument lets list2cmdline quote spaces
         # correctly; cmd.exe still re-parses the line, so characters it
         # treats specially are rejected above.
-        result = subprocess.run(
-            ["cmd", "/c", "mklink", "/J", link, target],
-            capture_output=True, text=True, timeout=10,
-        )
-        if result.returncode == 0:
-            return
-        junction_error = result.stderr.strip() or result.stdout.strip()
+        try:
+            result = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", link, target],
+                capture_output=True, text=True, timeout=10,
+            )
+        except subprocess.TimeoutExpired as exc:
+            # A stalled cmd.exe is a failed junction attempt like any
+            # other: fall through to the symlink, and surface the timeout
+            # as the OSError the docstring promises if that fails too.
+            junction_error = str(exc)
+        else:
+            if result.returncode == 0:
+                return
+            junction_error = result.stderr.strip() or result.stdout.strip()
     try:
         os.symlink(target, link, target_is_directory=True)
     except (OSError, NotImplementedError) as exc:

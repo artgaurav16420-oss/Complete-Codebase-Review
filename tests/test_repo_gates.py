@@ -127,17 +127,21 @@ class TestTotalCoverageGate(unittest.TestCase):
         text = (ROOT / "tests" / "Test-Windows.ps1").read_text(
             encoding="utf-8"
         )
-        commands = [
-            line.strip() for line in text.splitlines()
-            if not line.strip().startswith("#")
-        ]
-        joined = "\n".join(commands)
-        for needle in (
-            "coverage run", "coverage report", "coverage json",
-            "coverage_floor.py",
-        ):
+        # Match an invocation line, not the words anywhere: a Write-Host
+        # line merely mentioning coverage would satisfy a substring check
+        # while Windows ran no coverage gate at all.
+        invocations = {
+            "coverage run": r"^\s*python\b[^\n]*\bcoverage run\b",
+            "coverage report": r"^\s*python\b[^\n]*\bcoverage report\b",
+            "coverage json": r"^\s*python\b[^\n]*\bcoverage json\b",
+            "coverage_floor.py": r"^\s*python\b[^\n]*coverage_floor\.py",
+        }
+        for needle, pattern in invocations.items():
             with self.subTest(needle=needle):
-                self.assertIn(needle, joined)
+                self.assertTrue(
+                    re.search(pattern, text, re.MULTILINE),
+                    needle + " is not invoked in Test-Windows.ps1",
+                )
 
     def test_release_test_job_runs_the_suite_once_through_test_sh(self):
         # The release test job ran the drift check, coverage unittest,
@@ -309,7 +313,7 @@ class TestBuildBackendFloor(unittest.TestCase):
             with self.subTest(version=version):
                 parsed = _version_tuple(version)
                 self.assertIsNotNone(parsed)
-                self.assertGreaterEqual(parsed, (82, 0, 0))
+                self.assertGreaterEqual(parsed, (82, 0, 1))
                 self.assertLess(parsed, FLOOR)
 
     def test_a_swapped_pair_is_caught(self):
