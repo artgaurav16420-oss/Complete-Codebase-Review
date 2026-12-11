@@ -25,6 +25,13 @@ def _cc(node):
 
 
 def report(path):
+    """Print one complexity line per function in the Python file at ``path``.
+
+    Each line carries the function name, its line-of-code span, its
+    cyclomatic complexity (nested functions counted separately, and not
+    descended into for the enclosing function's count), and the path.
+    Returns ``None``; the printed lines are the output.
+    """
     tree = ast.parse(Path(path).read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

@@ -96,7 +96,7 @@ class TestCoverageFloorMain(unittest.TestCase):
     def _run_script(self, path, *extra):
         return subprocess.run(
             [sys.executable, str(SCRIPT), path] + list(extra),
-            capture_output=True, text=True,
+            capture_output=True, text=True, timeout=60,
         )
 
     def test_all_modules_above_floor_exits_zero(self):

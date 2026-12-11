@@ -90,6 +90,10 @@ def ingest_results(manifest, results, planned):
     Raises:
         ValueError: When ``planned`` names an agent the manifest lacks.
     """
+    # Same re-apply as synthesize: the settings are thread-local, so a
+    # direct caller (or validate-results) must review findings under this
+    # manifest, not under whichever manifest this thread loaded last.
+    manifest_mod.apply_settings(manifest)
     raw = _collect_raw(manifest, results, planned)
     kept, rejected = findings_mod.review_findings(
         raw, floors=manifest.get("tech_debt_floors")

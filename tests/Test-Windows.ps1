@@ -92,15 +92,30 @@ if ($complianceExit -eq 0 -and $reviewComplianceExit -eq 0) {
     $Fail = 1
 }
 
-# --- Check 8: Run Python unit tests ---
-Write-Host '[INFO] Running Python unit tests...'
-python -m unittest discover -s $ScriptDir -p 'test_*.py'
-$unitTestExit = $LASTEXITCODE
-if ($unitTestExit -eq 0) {
-    Write-Host '[SUCCESS] Unit tests passed'
-} else {
-    Write-Host "[ERROR] Unit tests failed (exit code: $unitTestExit)"
+# --- Check 8: Run Python unit tests under coverage ---
+# Mirrors test.sh: the same coverage run, then the 85% total gate
+# (coverage report, enforced by .coveragerc) and the 80% per-file floor.
+Write-Host '[INFO] Running Python unit tests under coverage...'
+python -c "import coverage"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host '[ERROR] coverage is not installed: the 85% total and 80% per-file gates cannot run.'
+    Write-Host "[ERROR] Install it with: python -m pip install '.[test]'"
     $Fail = 1
+} else {
+    python -m coverage run -m unittest discover -s $ScriptDir -p 'test_*.py'
+    $unitTestExit = $LASTEXITCODE
+    python -m coverage report
+    $coverageReportExit = $LASTEXITCODE
+    python -m coverage json -o coverage.json
+    $coverageJsonExit = $LASTEXITCODE
+    python (Join-Path $ProjectRoot 'tools\coverage_floor.py') coverage.json
+    $coverageFloorExit = $LASTEXITCODE
+    if ($unitTestExit -eq 0 -and $coverageReportExit -eq 0 -and $coverageJsonExit -eq 0 -and $coverageFloorExit -eq 0) {
+        Write-Host '[SUCCESS] Unit tests passed; coverage gates passed'
+    } else {
+        Write-Host "[ERROR] Unit tests or coverage gates failed (tests: $unitTestExit, coverage report: $coverageReportExit, coverage json: $coverageJsonExit, coverage floor: $coverageFloorExit)"
+        $Fail = 1
+    }
 }
 
 # --- Summary ---

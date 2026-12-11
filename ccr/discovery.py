@@ -4,6 +4,7 @@ Pure stdlib, no network, no git dependency. Produces the facts Phase 1
 needs and the agent selection that Phase 2 consumes.
 """
 
+import math
 import os
 from itertools import islice
 from pathlib import Path
@@ -542,7 +543,32 @@ def _timeout_sec(manifest, effort):
     read with it.
     """
     if effort == "min":
-        return int(manifest["thresholds"]["quick_timeout_sec"])
+        thresholds = manifest.get("thresholds")
+        if not isinstance(thresholds, dict):
+            thresholds = {}
+        value = thresholds.get("quick_timeout_sec")
+        try:
+            timeout = int(value)
+        except (TypeError, ValueError, OverflowError):
+            timeout = None
+        valid = (
+            timeout is not None and not isinstance(value, bool)
+            and isinstance(value, (int, float))
+            and timeout == value and timeout > 0
+        )
+        if valid:
+            # Same finiteness rule manifest.validate applies, so a direct
+            # caller and a loaded manifest accept the same values.
+            try:
+                valid = math.isfinite(timeout)
+            except OverflowError:
+                valid = False
+        if not valid:
+            raise ValueError(
+                "manifest thresholds quick_timeout_sec must be a positive "
+                "whole number: " + repr(value)
+            )
+        return timeout
     default = 900
     name = manifest_mod.env_var_name(
         manifest, "timeout", "CODE_REVIEW_TIMEOUT_SEC"

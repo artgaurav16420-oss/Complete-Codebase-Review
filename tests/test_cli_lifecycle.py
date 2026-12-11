@@ -63,6 +63,31 @@ class TestCreateDirectoryLink(unittest.TestCase):
             create_directory_link(Path("link"), Path("a&b"))
         self.assertIn("a&b", str(ctx.exception))
 
+    def test_mklink_timeout_falls_back_to_symlink(self):
+        # The mklink call carries a timeout; a stalled cmd.exe must reach
+        # the symlink fallback, not escape as TimeoutExpired past the
+        # documented "Raises OSError when no mechanism works" contract.
+        timed_out = subprocess.TimeoutExpired(
+            ["cmd", "/c", "mklink"], timeout=10)
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch("subprocess.run", side_effect=timed_out), \
+                mock.patch("os.symlink") as symlink:
+            create_directory_link(Path("link"), Path("target"))
+        symlink.assert_called_once_with(
+            "target", "link", target_is_directory=True)
+
+    def test_mklink_timeout_is_an_oserror_when_symlink_fails(self):
+        timed_out = subprocess.TimeoutExpired(
+            ["cmd", "/c", "mklink"], timeout=10)
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch("subprocess.run", side_effect=timed_out), \
+                mock.patch(
+                    "os.symlink",
+                    side_effect=OSError("no symlink privilege")):
+            with self.assertRaises(OSError) as ctx:
+                create_directory_link(Path("link"), Path("target"))
+        self.assertIn("timed out", str(ctx.exception))
+
 
 class TestCliRecordLifecycle(unittest.TestCase):
     """record must start a clean run and archive every result layout."""
@@ -1384,7 +1409,7 @@ class TestCliVersionGuard(unittest.TestCase):
                 '{"version": ', encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, "-m", "ccr", "--version"],
-                cwd=str(root), capture_output=True, text=True,
+                cwd=str(root), capture_output=True, text=True, timeout=60,
             )
         self.assertEqual(proc.returncode, 0)
         self.assertIn("ccr ", proc.stdout)
@@ -1398,7 +1423,7 @@ class TestCliVersionGuard(unittest.TestCase):
                 '{"version": ', encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, "-m", "ccr", "plan", "."],
-                cwd=str(root), capture_output=True, text=True,
+                cwd=str(root), capture_output=True, text=True, timeout=60,
             )
         self.assertEqual(proc.returncode, 2)
         self.assertIn("[ERROR]", proc.stdout)
@@ -1416,7 +1441,7 @@ class TestCliVersionGuard(unittest.TestCase):
                 json.dumps(data), encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, "-m", "ccr", "--version"],
-                cwd=str(root), capture_output=True, text=True,
+                cwd=str(root), capture_output=True, text=True, timeout=60,
             )
         self.assertEqual(proc.returncode, 0)
         self.assertIn("ccr ", proc.stdout)
@@ -1434,7 +1459,7 @@ class TestCliVersionGuard(unittest.TestCase):
                 json.dumps(data), encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, "-m", "ccr", "plan", "."],
-                cwd=str(root), capture_output=True, text=True,
+                cwd=str(root), capture_output=True, text=True, timeout=60,
             )
         self.assertEqual(proc.returncode, 2)
         self.assertIn("[ERROR]", proc.stdout)

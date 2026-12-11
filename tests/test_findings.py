@@ -1,5 +1,6 @@
 """Tests for ccr.findings: normalization, DA checks, dedup, aggregation."""
 
+import random
 import unittest
 
 from ccr import findings as f
@@ -700,6 +701,83 @@ class TestOverlaps(unittest.TestCase):
         clusters = f.find_overlaps(items)
         self.assertEqual(len(clusters), 1)
         self.assertEqual(len(clusters[0]), 2)
+
+    def test_size_diverse_same_token_groups_keep_their_grouping(self):
+        # Pin the grouping when same-file findings share one frequent token
+        # but their failure token sets differ widely in size: a small set
+        # and a large set sharing only that token stay apart, a set joins
+        # the group it is similar to even when an earlier group also shares
+        # the token, and a group keeps matching after a join grows it.
+        items = f.assign_ids([
+            make("[a.py:1] \u2014 flaw \u2192 shared aaa bbb"),
+            make("[a.py:2] \u2014 flaw \u2192 shared aaa"),
+            make("[a.py:3] \u2014 flaw \u2192 shared ccc ddd eee fff ggg hhh"),
+            make("[a.py:4] \u2014 flaw \u2192 shared ccc ddd eee fff ggg hhh iii"),
+            make("[a.py:5] \u2014 flaw \u2192 shared ccc ddd eee fff ggg hhh iii"),
+            make("[a.py:6] \u2014 flaw \u2192 shared"),
+        ])
+        clusters = f.find_overlaps(items)
+        self.assertEqual(
+            [[item["id"] for item in cluster] for cluster in clusters],
+            [[items[0]["id"], items[1]["id"]],
+             [items[2]["id"], items[3]["id"], items[4]["id"]]],
+        )
+
+    def test_grouping_matches_naive_jaccard_scan(self):
+        # Oracle for the indexed candidate search in find_overlaps: the
+        # plain sequential scan over every prior group, first match wins.
+        # The index must return exactly the groups that scan joins.
+        # set_calibration resets omitted keys to the engine defaults, so
+        # saving only the overlap threshold would leave the other two
+        # constants reset for later tests. Save and restore all three.
+        saved = {
+            "overlap_threshold": f.OVERLAP_THRESHOLD,
+            "large_fix_hours": f.LARGE_FIX_HOURS,
+            "quick_win_cap_hours": f.QUICK_WIN_CAP_HOURS,
+        }
+        self.addCleanup(f.set_calibration, saved)
+        f.set_calibration({"overlap_threshold": 0.6})
+        rng = random.Random(20261211)
+        vocab = [
+            "alpha", "bravo", "charlie", "delta", "echo", "foxtrot",
+            "golf", "hotel", "india", "juliet", "kilo", "lima", "mike",
+            "november", "error", "shared",
+        ]
+        items = []
+        for index in range(120):
+            tokens = rng.sample(vocab, rng.randint(1, 7))
+            items.append(make(
+                "[a.py:%d] \u2014 flaw%dword \u2192 %s"
+                % (index + 1, index, " ".join(tokens))))
+        groups = []
+        for item in items:
+            tokens, negations = f._failure_tokens(item)
+            joined = False
+            for group in groups:
+                if negations != group["negations"]:
+                    continue
+                inter = len(tokens & group["tokens"])
+                union = len(tokens | group["tokens"])
+                if union and inter / union >= f._overlap_threshold():
+                    group["members"].append(item)
+                    group["tokens"] = group["tokens"] | tokens
+                    joined = True
+                    break
+            if not joined:
+                groups.append({
+                    "members": [item], "tokens": tokens,
+                    "negations": negations,
+                })
+        expected = [
+            [id(member) for member in group["members"]]
+            for group in groups if len(group["members"]) > 1
+        ]
+        actual = [
+            [id(member) for member in cluster]
+            for cluster in f.find_overlaps(items)
+        ]
+        self.assertTrue(expected)
+        self.assertEqual(actual, expected)
 
     def test_negation_is_not_merged(self):
         items = f.assign_ids([

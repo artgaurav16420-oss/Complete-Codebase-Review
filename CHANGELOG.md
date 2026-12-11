@@ -2,16 +2,51 @@
 
 ## Unreleased
 
+- **Manifest numbers are validated at load**: `tech_debt_floors` values must
+  be finite, non-negative numbers and `thresholds.quick_timeout_sec` a
+  positive whole number, so a bad floor fails the load instead of flowing
+  into `est_hours` or crashing synthesis, and a bad timeout surfaces as the
+  `ValueError` the CLI handles. `pipeline.ingest_results` also re-applies
+  the manifest it was handed, like `synthesize` already did, and
+  `providers.write_prompts` raises a `ValueError` naming an unknown agent
+  instead of a bare `StopIteration`.
+- **Overlap search is indexed**: `find_overlaps` buckets groups by their
+  rarest-token prefix and token count, so findings sharing a frequent
+  token no longer force a scan of every prior group; the grouping is
+  unchanged (pinned against the naive scan) and 4000 same-file findings
+  cluster in ~0.05s instead of ~8s.
+- **Dependency pins corrected and scoped**: the Python <3.10 setuptools pin
+  moves from 78.1.1 to 82.0.1, the last release whose `requires_python`
+  admits 3.9, and coverage is split at Python 3.11 (7.18.0 above it,
+  7.16.2 for 3.10, the last release that installs there), so a Dependabot
+  bump no longer stalls on the 3.10 leg. Both facts verified against PyPI
+  metadata, and the pin windows are guarded by tests.
+- **Windows runner runs the coverage gates**: `tests/Test-Windows.ps1`
+  mirrors `test.sh` — coverage run, the 85% report gate and the 80%
+  per-file floor — instead of a plain unittest discover, and the release
+  `windows-test` job installs the `test` extra it needs. The release test
+  job now runs the suite once through `bash test.sh` instead of running
+  every gate explicitly and then again through the script. Every
+  `subprocess.run` in the test suite carries an explicit timeout, guarded
+  by a test, as is the per-file floor step in both workflows.
+- **API reference completed**: `docs/api/ccr.md` now lists `env_var_name`,
+  `completion_key`, `completed_ratio`, `new_run_token`,
+  `State.record_agents`, `weasel_hits_outside_anchor`, `is_link_like` and
+  `is_reparse_stats`, documents `State.create`'s `run_token`, and names
+  `tests/test_repo_gates.py` in the tests inventory. `check()`/`main()` in
+  `tools/coverage_floor.py` and `report()` in `tools/metrics.py` carry
+  docstrings stating their return contracts.
 - **Third-party pins live in the manifest**: CI and release install the
   `test`/`build` extras (`python -m pip install '.[test]'` / `'.[build]'`)
   instead of naming versions inside `run:` shell commands, where Dependabot's
-  pip ecosystem cannot see them. coverage is pinned to 7.14.1 (7.10.7 below
-  Python 3.10, which 7.14 requires) and build to 1.6.1 in every workflow, so
-  the declared build environment is the one that publishes.
+  pip ecosystem cannot see them. coverage is pinned per interpreter
+  (7.18.0 on Python 3.11+, 7.16.2 on 3.10, 7.10.7 below it) and build to
+  1.6.1 in every workflow, so the declared build environment is the one
+  that publishes.
 - **Pinned build backend**: `setuptools` is exact-pinned, to 84.2.1 on Python
-  3.10+ (the line carrying the CVE-2026-59890 fix) and to 78.1.1 below it,
-  because 83 requires 3.10. The publishing job runs the backend version this
-  file was reviewed against, not whatever released since.
+  3.10+ (the line carrying the CVE-2026-59890 fix) and to 82.0.1 below it,
+  the last release that runs on 3.9. The publishing job runs the backend
+  version this file was reviewed against, not whatever released since.
 - **`run:` pins are guarded**: `tests/test_compat.py` fails if a workflow
   reintroduces a package version string or an unscoped coverage pin.
 - **Releases are gated once**: `ci.yml` no longer triggers on `v*` tags, which

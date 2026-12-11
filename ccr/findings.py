@@ -422,7 +422,13 @@ def find_overlaps(findings):
     one member are dropped. Returns a list of member lists.
 
     Groups are indexed by failure token, so a group that shares no token with
-    the current finding is skipped: its Jaccard score would be zero.
+    the current finding is skipped: its Jaccard score would be zero. Only
+    each set's rarest-token prefix is indexed and queried (two sets at or
+    above the threshold always share a prefix token), and groups are
+    bucketed by token count as well, because a group whose size is outside
+    a factor of 1/threshold of the current finding's cannot reach the
+    threshold either. The candidate set is a superset of the groups the
+    old scan-every-candidate loop could join, in the same order.
     """
     by_file = {}
     for item in findings:
@@ -430,15 +436,79 @@ def find_overlaps(findings):
         if parts is None:
             continue
         by_file.setdefault(parts[0].replace("\\", "/"), []).append(item)
+    threshold = _overlap_threshold()
     clusters = []
     for _file, items in sorted(by_file.items()):
         groups = []
-        index = {}
-        for item in items:
-            tokens, negations = _failure_tokens(item)
-            candidates = set()
+        tokenized = [_failure_tokens(item) for item in items]
+        # Token order for the prefix filter below: rarest first across this
+        # file's findings, ties broken by the token itself so the order is
+        # the same for every set it is applied to.
+        freq = {}
+        for tokens, _negations in tokenized:
             for token in tokens:
-                candidates.update(index.get(token, ()))
+                freq[token] = freq.get(token, 0) + 1
+
+        def prefix(token_set):
+            """The rarest tokens of a set that any match must share.
+
+            Two sets with Jaccard similarity >= threshold always share a
+            token in their prefixes of ``size - ceil(threshold * size) + 1``
+            rarest tokens: disjoint prefixes cap the overlap below
+            threshold * size on both sides. Indexing and querying by
+            prefix alone therefore keeps every qualifying group while a
+            frequent token (say "error", present in nearly every set and
+            in no short prefix) stops handing every prior group to every
+            finding.
+            """
+            if threshold <= 0:
+                return token_set
+            length = len(token_set) - math.ceil(
+                threshold * len(token_set) - 1e-9
+            ) + 1
+            length = max(0, min(len(token_set), length))
+            ordered = sorted(
+                token_set, key=lambda token: (freq.get(token, 0), token)
+            )
+            return ordered[:length]
+
+        # The index maps token -> group token count -> positions. Jaccard
+        # similarity never exceeds the smaller token count over the larger,
+        # so a group whose size is outside a factor of 1/threshold of the
+        # current finding's size cannot reach the threshold either.
+        index = {}
+
+        def _index_add(position, token_set):
+            for token in prefix(token_set):
+                index.setdefault(token, {}).setdefault(
+                    len(token_set), set()
+                ).add(position)
+
+        def _index_remove(position, token_set):
+            size = len(token_set)
+            for token in prefix(token_set):
+                bucket = index.get(token, {}).get(size)
+                if bucket is not None:
+                    bucket.discard(position)
+
+        for item, (tokens, negations) in zip(items, tokenized):
+            candidates = set()
+            for token in prefix(tokens):
+                by_size = index.get(token)
+                if not by_size:
+                    continue
+                if threshold <= 0:
+                    for positions in by_size.values():
+                        candidates.update(positions)
+                else:
+                    # Widened by a relative epsilon so float rounding at
+                    # the exact boundary keeps a group the Jaccard check
+                    # below might still accept.
+                    low = threshold * len(tokens) * (1 - 1e-9)
+                    high = len(tokens) / threshold * (1 + 1e-9)
+                    for size, positions in by_size.items():
+                        if low <= size <= high:
+                            candidates.update(positions)
             joined = False
             for position in sorted(candidates):
                 group = groups[position]
@@ -446,12 +516,12 @@ def find_overlaps(findings):
                     continue
                 inter = len(tokens & group["tokens"])
                 union = len(tokens | group["tokens"])
-                if union and inter / union >= _overlap_threshold():
+                if union and inter / union >= threshold:
+                    old_tokens = group["tokens"]
+                    _index_remove(position, old_tokens)
                     group["members"].append(item)
-                    added = tokens - group["tokens"]
-                    group["tokens"] = group["tokens"] | tokens
-                    for token in added:
-                        index.setdefault(token, set()).add(position)
+                    group["tokens"] = old_tokens | tokens
+                    _index_add(position, group["tokens"])
                     joined = True
                     break
             if not joined:
@@ -459,9 +529,7 @@ def find_overlaps(findings):
                     "members": [item], "tokens": tokens,
                     "negations": negations,
                 })
-                position = len(groups) - 1
-                for token in tokens:
-                    index.setdefault(token, set()).add(position)
+                _index_add(len(groups) - 1, tokens)
         clusters.extend(
             group["members"] for group in groups if len(group["members"]) > 1
         )

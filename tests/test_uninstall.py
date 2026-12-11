@@ -190,7 +190,7 @@ class TestJunctionSelfReference(unittest.TestCase):
         import subprocess
         subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(self.link), str(self.dest)],
-            check=True, capture_output=True,
+            check=True, capture_output=True, timeout=10,
         )
 
     def tearDown(self):

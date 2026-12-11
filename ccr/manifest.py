@@ -35,9 +35,9 @@ def apply_settings(data):
     thread, and module-level reads report that thread's value, so direct
     callers work without a manifest. ``load`` applies them for the manifest it
     just read, which means a second load on the same thread overwrites the
-    first. ``pipeline.synthesize`` re-applies the manifest it was handed, so a
-    report depends on that manifest and not on whichever one this thread
-    loaded last.
+    first. ``pipeline.synthesize`` and ``pipeline.ingest_results`` re-apply
+    the manifest they were handed, so a report depends on that manifest and
+    not on whichever one this thread loaded last.
     """
     # ADR-005: agent identity lives in the manifest, not in a literal here.
     findings_mod.set_security_agent_id(data.get("security_agent_id"))
@@ -168,10 +168,31 @@ def _validate_env_vars(data):
 def _validate_thresholds(data, agent_ids):
     """Check completion thresholds and Quick Mode agent ids."""
     thresholds = data["thresholds"]
+    if not isinstance(thresholds, dict):
+        raise ValueError("manifest thresholds must be an object")
     for key in ("full_completion", "quick_completion"):
         value = thresholds.get(key)
         if not isinstance(value, (int, float)) or not 0 < value < 1:
             raise ValueError("threshold out of range: " + key)
+    # discovery._timeout_sec reads quick_timeout_sec with int() in Quick
+    # Mode. Rejecting anything but a positive whole number here keeps a
+    # missing key or a negative value from surfacing past the CLI handler
+    # as a KeyError/TypeError, or printing as a negative plan timeout.
+    timeout = thresholds.get("quick_timeout_sec")
+    valid_timeout = (
+        not isinstance(timeout, bool)
+        and isinstance(timeout, (int, float))
+    )
+    if valid_timeout:
+        try:
+            valid_timeout = math.isfinite(timeout)
+        except OverflowError:
+            valid_timeout = False
+    if not valid_timeout or timeout <= 0 or int(timeout) != timeout:
+        raise ValueError(
+            "manifest thresholds quick_timeout_sec must be a positive "
+            "whole number"
+        )
     for agent_id in thresholds.get("quick_agents", []):
         if agent_id not in agent_ids:
             raise ValueError("quick agent not in manifest: " + agent_id)
@@ -274,6 +295,34 @@ def _validate_calibration(data):
             raise ValueError("manifest calibration " + key + " out of range")
 
 
+def _validate_tech_debt_floors(data):
+    """Every tech-debt floor is a finite, non-negative number.
+
+    ``findings.review_findings`` applies ``float(floor)`` to these values,
+    so a floor the loader accepted unchecked flowed straight into
+    ``est_hours`` when negative or infinite, and crashed synthesis with a
+    ValueError/TypeError when it was not a number at all. Rejecting them
+    here makes a bad manifest fail at load time instead.
+    """
+    floors = data["tech_debt_floors"]
+    if not isinstance(floors, dict):
+        raise ValueError("manifest tech_debt_floors must be an object")
+    for key, value in floors.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(
+                "manifest tech_debt_floors " + str(key) + " must be a number"
+            )
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:
+            # An int too large for a float: out of range, not a crash.
+            finite = False
+        if not finite or value < 0:
+            raise ValueError(
+                "manifest tech_debt_floors " + str(key) + " out of range"
+            )
+
+
 def _validate_tech_debt_labels(data):
     """Every floor key carries the label the generated SKILL.md table shows.
 
@@ -309,6 +358,7 @@ def validate(data):
     _validate_env_vars(data)
     _validate_thresholds(data, agent_ids)
     _validate_calibration(data)
+    _validate_tech_debt_floors(data)
     _validate_tech_debt_labels(data)
     _validate_security_agent(data, agent_ids)
     _validate_enums(data)

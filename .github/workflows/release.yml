@@ -31,31 +31,12 @@ jobs:
         # lives in the manifest so Dependabot can see and bump it.
         run: python -m pip install '.[test]'
 
-      - name: Generate drift check
-        run: python tools/generate.py --check
-
-      - name: Unit tests under coverage
-        run: python -m coverage run -m unittest discover -s tests -p "test_*.py" -v
-
-      - name: Coverage report
-        run: python -m coverage report
-
-      - name: Docs and compliance suite
-        run: |
-          python tests/compliance_test.py
-          python tests/review_compliance_test.py
-
-      - name: Eval harness
-        run: python -m ccr eval
-
-      - name: Per-file coverage floor
-        run: |
-          python -m coverage json -o coverage.json
-          python tools/coverage_floor.py coverage.json
-
       - name: Bash test suite
-        # The full script, not only its skill checks: this is the documented
-        # `make test` entry point and its other half must run somewhere.
+        # The documented `make test` entry point, in full: its skill
+        # checks plus the drift check, eval harness, compliance suites
+        # and the coverage gates. Running those steps explicitly here as
+        # well made test.sh execute every one of them a second time
+        # inside the same job timeout, so the script is the only path.
         run: bash test.sh
 
   windows-test:
@@ -73,6 +54,11 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
+
+      - name: Install test dependencies
+        # Test-Windows.ps1 runs the suite under coverage (mirroring
+        # test.sh), so the pinned `test` extra must be present first.
+        run: python -m pip install '.[test]'
 
       - name: Windows PowerShell test suite
         run: powershell -ExecutionPolicy Bypass -File tests/Test-Windows.ps1
@@ -117,8 +103,9 @@ jobs:
 
       - name: Install test dependencies
         # Exact pins from the `test` extra in pyproject.toml, which scopes them
-        # by interpreter: coverage 7.14 requires Python 3.10, so the 3.9 leg
-        # takes the last release that still supports it.
+        # by interpreter: coverage 7.17 requires Python 3.11, so the 3.10 leg
+        # takes 7.16.2 and the 3.9 leg takes the last release that still
+        # supports it.
         run: python -m pip install '.[test]'
 
       - name: Syntax check every module

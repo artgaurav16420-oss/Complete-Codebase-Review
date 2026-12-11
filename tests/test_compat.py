@@ -133,6 +133,135 @@ class TestCoveragePinScoping(unittest.TestCase):
             with self.subTest(line=line.strip()):
                 self.assertIn("python_version", line)
 
+    def test_coverage_pins_split_at_python_311(self):
+        # coverage 7.17 raised its floor to Python 3.11, so one pin scoped
+        # only at 3.10 strands every leg on an old release: a bump to a
+        # 3.11+ release under that marker fails pip install on the 3.10
+        # leg. The 3.11+ leg takes a 7.17+ pin and 3.10 keeps its own pin
+        # on the last line that installs there (7.16.x).
+        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        match = TEST_EXTRA.search(text)
+        self.assertIsNotNone(match, "no `test = [...]` extra in pyproject.toml")
+        pins = [
+            line for line in match.group(1).splitlines()
+            if COVERAGE_PIN.search(line) and not line.strip().startswith("#")
+        ]
+
+        def version_of(line):
+            found = re.search(r"coverage==([0-9]+(?:\.[0-9]+)*)", line)
+            self.assertIsNotNone(found, line)
+            return tuple(int(part) for part in found.group(1).split("."))
+
+        for line in pins:
+            marker = line.split(";", 1)[1] if ";" in line else ""
+            if re.search(r">=\s*['\"]3\.11", marker):
+                with self.subTest(line=line.strip()):
+                    self.assertGreaterEqual(version_of(line), (7, 17, 0))
+            if re.search(r"['\"]3\.10['\"]", marker) and re.search(
+                    r"<\s*['\"]3\.11", marker):
+                with self.subTest(line=line.strip()):
+                    version = version_of(line)
+                    self.assertGreaterEqual(version, (7, 16, 0))
+                    # 7.17+ requires Python 3.11: a pin at or past it
+                    # under a 3.10 marker fails the 3.10 pip install.
+                    self.assertLess(version, (7, 17, 0))
+        markers = [
+            line.split(";", 1)[1] if ";" in line else "" for line in pins
+        ]
+        self.assertTrue(
+            any(re.search(r">=\s*['\"]3\.11", marker) for marker in markers),
+            "no coverage pin scoped to Python >= 3.11",
+        )
+        self.assertTrue(
+            any(
+                re.search(r"['\"]3\.10['\"]", marker)
+                and re.search(r"<\s*['\"]3\.11", marker)
+                for marker in markers
+            ),
+            "no coverage pin scoped to Python 3.10 only",
+        )
+
+
+class TestTestSubprocessTimeouts(unittest.TestCase):
+    """Every subprocess.run in the test suite carries an explicit timeout.
+
+    A hung child otherwise blocks the leg until the CI job timeout ends
+    it, with no indication of which test hung. The dummy_repo fixture is
+    excluded: it deliberately contains the vulnerable patterns the
+    pipeline must keep finding.
+    """
+
+    def test_every_subprocess_run_has_a_timeout(self):
+        import ast
+
+        tests_dir = ROOT / "tests"
+        missing = []
+        for path in sorted(tests_dir.rglob("*.py")):
+            if "dummy_repo" in path.parts:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            # Names bound to the subprocess module or its run/Popen,
+            # honouring aliases, so `import subprocess as sp` or
+            # `from subprocess import run` cannot evade the guard.
+            modules = set()
+            runs = set()
+            popens = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "subprocess":
+                            modules.add(alias.asname or "subprocess")
+                elif (
+                        isinstance(node, ast.ImportFrom)
+                        and node.module == "subprocess"):
+                    for alias in node.names:
+                        if alias.name == "run":
+                            runs.add(alias.asname or "run")
+                        elif alias.name == "Popen":
+                            popens.add(alias.asname or "Popen")
+                        elif alias.name == "*":
+                            # A star import binds both names directly.
+                            runs.add("run")
+                            popens.add("Popen")
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                is_module_call = (
+                    isinstance(func, ast.Attribute)
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id in modules
+                )
+                if is_module_call and func.attr == "Popen":
+                    missing.append(
+                        "%s:%d Popen has no timeout" % (
+                            path.relative_to(ROOT), node.lineno)
+                    )
+                elif isinstance(func, ast.Name) and func.id in popens:
+                    missing.append(
+                        "%s:%d Popen has no timeout" % (
+                            path.relative_to(ROOT), node.lineno)
+                    )
+                elif (
+                        (is_module_call and func.attr == "run")
+                        or (isinstance(func, ast.Name) and func.id in runs)):
+                    timeout_kw = next(
+                        (keyword for keyword in node.keywords
+                         if keyword.arg == "timeout"),
+                        None,
+                    )
+                    # timeout=None waits forever, which is exactly what
+                    # this guard exists to forbid, so a literal None
+                    # counts as no timeout at all.
+                    if timeout_kw is None or (
+                            isinstance(timeout_kw.value, ast.Constant)
+                            and timeout_kw.value.value is None):
+                        missing.append(
+                            "%s:%d" % (
+                                path.relative_to(ROOT), node.lineno)
+                        )
+        self.assertEqual(missing, [])
+
 
 class TestThirdPartyPinsLiveInPyproject(unittest.TestCase):
     """A version string inside a workflow is invisible to Dependabot.

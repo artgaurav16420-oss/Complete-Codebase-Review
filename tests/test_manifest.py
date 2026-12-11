@@ -82,7 +82,7 @@ class TestManifestLoad(unittest.TestCase):
         )
         result = subprocess.run(
             [sys.executable, "-c", code], cwd=str(ROOT),
-            capture_output=True, text=True,
+            capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "0 0")
@@ -277,6 +277,42 @@ class TestManifestValidation(unittest.TestCase):
         data["thresholds"]["full_completion"] = 1.5
         with self.assertRaises(ValueError):
             manifest_mod.validate(data)
+
+    def test_thresholds_must_be_an_object(self):
+        for bad in (None, [], "x", 3):
+            data = self._broken()
+            data["thresholds"] = bad
+            with self.subTest(thresholds=bad):
+                with self.assertRaises(ValueError):
+                    manifest_mod.validate(data)
+
+    def test_quick_timeout_must_be_a_positive_whole_number(self):
+        # _timeout_sec reads thresholds.quick_timeout_sec in Quick Mode. A
+        # missing key, a non-number, a non-whole number or a non-positive
+        # value used to reach int() unchecked: KeyError/TypeError past the
+        # CLI handler, or a negative timeout printed in the plan.
+        for bad in ("abc", None, -5, 0, [30], True, 1.5, 10 ** 400):
+            data = self._broken()
+            data["thresholds"]["quick_timeout_sec"] = bad
+            with self.subTest(quick_timeout_sec=bad):
+                with self.assertRaises(ValueError):
+                    manifest_mod.validate(data)
+        data = self._broken()
+        del data["thresholds"]["quick_timeout_sec"]
+        with self.assertRaises(ValueError):
+            manifest_mod.validate(data)
+
+    def test_tech_debt_floor_must_be_a_finite_non_negative_number(self):
+        # review_findings applies float(floor) to these values. A negative
+        # or infinite floor used to flow straight into est_hours, and a
+        # non-number crashed synthesize instead of failing the load.
+        for bad in (-2, "abc", [8], None, True, float("inf"), 10 ** 400):
+            data = self._broken()
+            data["tech_debt_floors"]["circular_dependency"] = bad
+            with self.subTest(floor=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    manifest_mod.validate(data)
+                self.assertIn("tech_debt_floors", str(ctx.exception))
 
     def test_calibration_out_of_range(self):
         data = self._broken()
