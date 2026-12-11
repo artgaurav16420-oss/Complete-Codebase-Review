@@ -123,6 +123,30 @@ class TestSynthesize(unittest.TestCase):
         self.assertEqual(model["roadmap"][1], [])
         self.assertEqual(len(model["roadmap"][2]), 1)
 
+    def test_ingest_results_applies_the_manifest_it_was_handed(self):
+        # ingest_results is the stage synthesize and validate-results share,
+        # and callers may use it directly. The settings it reviews findings
+        # under must come from its own manifest argument, not from whichever
+        # manifest was applied to this thread last.
+        from ccr import findings as findings_mod
+
+        saved = {
+            "overlap_threshold": findings_mod.OVERLAP_THRESHOLD,
+            "large_fix_hours": findings_mod.LARGE_FIX_HOURS,
+            "quick_win_cap_hours": findings_mod.QUICK_WIN_CAP_HOURS,
+        }
+        self.addCleanup(findings_mod.set_calibration, saved)
+        manifest_a = copy.deepcopy(_manifest())
+        manifest_a.setdefault("calibration", {})["overlap_threshold"] = 0.11
+        findings_mod.set_calibration({"overlap_threshold": 0.99})
+        results = {"code_quality": {"findings": [{
+            "finding": "[b.py:2] \u2014 flaw \u2192 failure",
+            "severity": "MEDIUM", "est_hours": 2,
+            "da_verdict": "CONFIRMED",
+        }]}}
+        pipeline.ingest_results(manifest_a, results, ["code_quality"])
+        self.assertEqual(findings_mod.OVERLAP_THRESHOLD, 0.11)
+
     def test_domains_come_from_manifest(self):
         model = pipeline.synthesize(
             _manifest(), _results(), ["security", "code_quality"]

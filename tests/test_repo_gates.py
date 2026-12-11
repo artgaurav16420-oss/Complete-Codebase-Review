@@ -94,6 +94,69 @@ class TestTotalCoverageGate(unittest.TestCase):
             step_is_skipped(steps[0]), "coverage report step is skipped"
         )
 
+    def test_ci_and_release_run_the_per_file_coverage_floor(self):
+        # The 80% per-module floor (tools/coverage_floor.py) is a second
+        # gate beside the 85% total above. Nothing guarded its wiring: the
+        # floor function has unit tests, but deleting the step that runs it
+        # left the suite green while CI stopped enforcing the floor.
+        for filename in ("ci.yml", "release.yml"):
+            text = (WORKFLOWS / filename).read_text(encoding="utf-8")
+            # The step runs a multi-line block, so the invocation sits on
+            # its own line under `run: |`, not on the run line itself.
+            steps = [
+                block for block in step_blocks(text)
+                if re.search(
+                    r"(?m)^\s+run:.*coverage_floor\.py"
+                    r"|^\s+python\b[^\n]*coverage_floor\.py", block)
+            ]
+            with self.subTest(file=filename):
+                self.assertTrue(
+                    steps, "no per-file coverage floor step in " + filename
+                )
+                for step in steps:
+                    self.assertFalse(
+                        step_is_skipped(step),
+                        "per-file coverage floor step is skipped",
+                    )
+
+    def test_windows_runner_runs_the_coverage_gates(self):
+        # Test-Windows.ps1 is the local `make test-windows` entry point and
+        # mirrors test.sh, but it ran a plain unittest discover: the 85%
+        # total and 80% per-file gates never executed on that path, so a
+        # branch below the floor passed the Windows entry point green.
+        text = (ROOT / "tests" / "Test-Windows.ps1").read_text(
+            encoding="utf-8"
+        )
+        commands = [
+            line.strip() for line in text.splitlines()
+            if not line.strip().startswith("#")
+        ]
+        joined = "\n".join(commands)
+        for needle in (
+            "coverage run", "coverage report", "coverage json",
+            "coverage_floor.py",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, joined)
+
+    def test_release_test_job_runs_the_suite_once_through_test_sh(self):
+        # The release test job ran the drift check, coverage unittest,
+        # compliance suites, eval and floor explicitly, then bash test.sh
+        # re-ran every one of them inside the same 10-minute timeout.
+        # test.sh is the canonical path; the job keeps only the steps
+        # test.sh does not do (checkout, setup, install) plus test.sh.
+        text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        jobs = dict(workflow_jobs(text))
+        self.assertIn("test", jobs, "no test job in release.yml")
+        block = jobs["test"]
+        self.assertIn("bash test.sh", block)
+        for needle in (
+            "tools/generate.py --check", "coverage run",
+            "compliance_test.py", "coverage_floor.py", "ccr eval",
+        ):
+            with self.subTest(needle=needle):
+                self.assertNotIn(needle, block)
+
     def test_each_skip_form_is_recognised(self):
         # GitHub accepts the bare and the expression form of a false
         # condition, and a tolerated step never fails the job either.
@@ -226,6 +289,28 @@ class TestBuildBackendFloor(unittest.TestCase):
             "no setuptools pin for Python >= 3.10",
         )
         self.assertEqual(setuptools_floor_failures(block.group(1)), [])
+
+    def test_sub310_setuptools_pin_stays_on_the_last_39_line(self):
+        # 83.0.0 dropped Python 3.9, so the exempt pin must stay below it;
+        # 82.0.1 is the last release whose requires_python admits 3.9, so
+        # anything older (78.1.1 sat there) runs a needlessly old backend
+        # on every 3.9 sdist build.
+        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        block = re.search(
+            r"(?ms)^\[build-system\].*?^requires\s*=\s*\[(.*?)^\]", text
+        )
+        self.assertIsNotNone(block, "no [build-system] requires list")
+        exempt = [
+            version for version, is_exempt in setuptools_pins(block.group(1))
+            if is_exempt
+        ]
+        self.assertTrue(exempt, "no setuptools pin for Python < 3.10")
+        for version in exempt:
+            with self.subTest(version=version):
+                parsed = _version_tuple(version)
+                self.assertIsNotNone(parsed)
+                self.assertGreaterEqual(parsed, (82, 0, 0))
+                self.assertLess(parsed, FLOOR)
 
     def test_a_swapped_pair_is_caught(self):
         swapped = (

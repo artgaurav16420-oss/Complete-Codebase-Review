@@ -39,7 +39,7 @@ def create_directory_link(link, target):
         # treats specially are rejected above.
         result = subprocess.run(
             ["cmd", "/c", "mklink", "/J", link, target],
-            capture_output=True, text=True,
+            capture_output=True, text=True, timeout=10,
         )
         if result.returncode == 0:
             return

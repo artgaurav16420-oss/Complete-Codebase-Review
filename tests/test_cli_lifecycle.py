@@ -1384,7 +1384,7 @@ class TestCliVersionGuard(unittest.TestCase):
                 '{"version": ', encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, "-m", "ccr", "--version"],
-                cwd=str(root), capture_output=True, text=True,
+                cwd=str(root), capture_output=True, text=True, timeout=60,
             )
         self.assertEqual(proc.returncode, 0)
         self.assertIn("ccr ", proc.stdout)
@@ -1398,7 +1398,7 @@ class TestCliVersionGuard(unittest.TestCase):
                 '{"version": ', encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, "-m", "ccr", "plan", "."],
-                cwd=str(root), capture_output=True, text=True,
+                cwd=str(root), capture_output=True, text=True, timeout=60,
             )
         self.assertEqual(proc.returncode, 2)
         self.assertIn("[ERROR]", proc.stdout)
@@ -1416,7 +1416,7 @@ class TestCliVersionGuard(unittest.TestCase):
                 json.dumps(data), encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, "-m", "ccr", "--version"],
-                cwd=str(root), capture_output=True, text=True,
+                cwd=str(root), capture_output=True, text=True, timeout=60,
             )
         self.assertEqual(proc.returncode, 0)
         self.assertIn("ccr ", proc.stdout)
@@ -1434,7 +1434,7 @@ class TestCliVersionGuard(unittest.TestCase):
                 json.dumps(data), encoding="utf-8")
             proc = subprocess.run(
                 [sys.executable, "-m", "ccr", "plan", "."],
-                cwd=str(root), capture_output=True, text=True,
+                cwd=str(root), capture_output=True, text=True, timeout=60,
             )
         self.assertEqual(proc.returncode, 2)
         self.assertIn("[ERROR]", proc.stdout)

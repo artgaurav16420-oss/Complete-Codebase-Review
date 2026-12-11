@@ -132,11 +132,12 @@ All return values are plain dicts/lists unless stated otherwise.
 |----------|-----------|---------|
 | `load` | `load(path=None)` | Manifest dict; raises `FileNotFoundError` when the file is missing and `ValueError` for invalid JSON or schema |
 | `validate` | `validate(data)` | `None`; raises `ValueError` with the first schema problem |
-| `apply_settings` | `apply_settings(data)` | `None`; points the findings engine's thread-local settings (security agent id, calibration) at this manifest; `load` calls it, and `pipeline.synthesize` re-applies its own manifest |
+| `apply_settings` | `apply_settings(data)` | `None`; points the findings engine's thread-local settings (security agent id, calibration) at this manifest; `load` calls it, and `pipeline.synthesize` and `pipeline.ingest_results` re-apply the manifest they were handed |
 | `agent_ids` | `agent_ids(manifest)` | List of agent ids in manifest order |
 | `agent_by_id` | `agent_by_id(manifest, agent_id)` | Agent dict or `None` |
 | `report_name` | `report_name(manifest, agent_id)` | Report label; raises `ValueError` for unknown ids |
 | `env_var_names` | `env_var_names(manifest)` | List of env-var names |
+| `env_var_name` | `env_var_name(manifest, key, fallback)` | The manifest's declared name for the env var with that stable `key`; `fallback` when no entry carries the key, so an older manifest without `key` fields keeps working |
 | `floor_for` | `floor_for(manifest, key)` | Float hours; defaults to `1.0` when no floor is defined |
 
 An agent id is also a file name: the prompt is `phase_<id>.prompt.md` and
@@ -162,15 +163,19 @@ run writes the prompt, so `validate` rejects both.
 
 | Function | Signature | Returns |
 |----------|-----------|---------|
+| `completion_key` | `completion_key(effort)` | Manifest threshold key for an effort level |
+| `completed_ratio` | `completed_ratio(planned, completed)` | Completed agents over the planned roster, deduplicated; the one ratio rule the state file and the synthesis gate share |
+| `new_run_token` | `new_run_token()` | Fresh identifier for one `record` run; the credit step compares it so a synthesis cannot credit agents into a newer run that replanned the same ids |
 | `new_state` | `new_state(target_dir, skill_dir='', effort='max')` | Fresh state dict |
 | `merge_resume` | `merge_resume(state, cache_dir)` | Canonical `phase_<id>.json` ids present on disk but not recorded as completed, limited to `agents_planned` when that roster is set; an empty roster is treated as unknown, so every canonical id on disk is returned |
 | `State.load` | `State.load(path)` | `State` or `None` when absent; rejects a boolean `current_phase` |
-| `State.create` | `State.create(path, target_dir, skill_dir, effort)` | New `State`, persisted |
+| `State.create` | `State.create(path, target_dir, skill_dir='', effort='max', run_token='')` | New `State`, persisted; `run_token` is written with the first save, so an empty token on disk cannot be mistaken for the legacy token an in-flight synthesis read |
 | `State.save` | `state.save()` | `None`; atomic write via temp file + `os.replace` |
 | `State.set_step` | `state.set_step(step)` | `None`; records the current sub-step |
 | `State.advance` | `state.advance(phase)` | `None`; refuses to skip an unpassed gate |
 | `State.set_gate` | `state.set_gate(name, value=True)` | `None` |
 | `State.plan_agents` | `state.plan_agents(agent_ids)` | `None`; records the planned set |
+| `State.record_agents` | `state.record_agents(agent_ids, save=True, roster=None)` | `None`; records the planned agents a synthesis ingested, ignoring ids the plan never named; `roster` narrows the denominator to the agents that synthesis was asked about, and members outside a narrowed roster keep the bucket they were already in |
 | `State.record_agent` | `state.record_agent(agent_id, status='completed')` | `None` |
 | `State.completion_ratio` | `state.completion_ratio()` | Float completed / planned |
 | `State.threshold_passed` | `state.threshold_passed(manifest)` | `bool`; enforces the 75%/66% completion gate |
@@ -185,6 +190,7 @@ run writes the prompt, so `validate` rejects both.
 | `normalize_anchor` | `normalize_anchor(finding_text)` | Rewrites ASCII separators to the canonical em dash and arrow; idempotent, unchanged when no `[file:line]` anchor or arrow |
 | `anchor_parts` | `anchor_parts(finding_text)` | `(file, line, flaw, failure_mode)` or `None` |
 | `weasel_hits` | `weasel_hits(text)` | Matched weasel phrases |
+| `weasel_hits_outside_anchor` | `weasel_hits_outside_anchor(text)` | Matched weasel phrases in the flaw and failure-mode text only; the `[file:line]` anchor is a location, not a claim, so a path containing a weasel phrase cannot demote a finding |
 | `malformed_rejections` | `malformed_rejections(rejected)` | Rejections caused by an empty finding or a text without the canonical `[file:line] — flaw → failure` shape (missing anchor or arrow) |
 | `review_findings` | `review_findings(raw_findings, floors=None)` | `(kept, rejected)` after mechanical DA checks; weasel hits stay in `kept` as `QUESTIONABLE` with a `weasel_word` marker |
 | `dedup` | `dedup(findings)` | Deduplicated list; same-line findings merge only when their flaw-token sets intersect |
@@ -252,6 +258,8 @@ run writes the prompt, so `validate` rejects both.
 | `cmd_eval` | `cmd_eval(args)` | Implements `eval` |
 | `build_parser` | `build_parser(version=None)` | `argparse` parser for `plan/record/synthesize/validate-results/eval` |
 | `write_text` | `write_text(path, text, newline='\n', root=None)` | UTF-8 write with explicit newline (3.9-compatible); `root` confines the write beneath a directory |
+| `is_link_like` | `is_link_like(path)` | `bool`; symlinks and, on Windows, directory reparse points (junctions, volume mounts, placeholder folders); a file reparse point that is not a symlink is an ordinary file whose bytes hydrate on read. The one reparse-point predicate for the package |
+| `is_reparse_stats` | `is_reparse_stats(info)` | `bool` from an `lstat` result; `True` when the attributes mark a directory reparse point |
 
 ## Tests
 
@@ -261,5 +269,5 @@ run writes the prompt, so `validate` rejects both.
 `test_findings.py`, `test_generated.py`, `test_install.py`,
 `test_uninstall.py`, `test_manifest.py`, `test_metrics.py`,
 `test_pipeline.py`, `test_pipeline_core.py`, `test_pipeline_integration.py`,
-`test_providers.py`, `test_report.py`, `test_report_json.py`, `test_smoke.py`,
-and `test_state.py` cover this package.
+`test_providers.py`, `test_report.py`, `test_report_json.py`,
+`test_repo_gates.py`, `test_smoke.py`, and `test_state.py` cover this package.

@@ -501,6 +501,25 @@ class TestPlan(unittest.TestCase):
         self.assertTrue(plan["quick_mode"])
         self.assertEqual(len(plan["agent_names"]), 3)
 
+    def test_quick_plan_invalid_timeout_raises_value_error(self):
+        # A manifest that never went through load validation must still fail
+        # with the ValueError cmd_plan handles, not KeyError/TypeError from
+        # int(), and never with a negative timeout in the printed plan.
+        from decimal import Decimal
+        from fractions import Fraction
+
+        for bad in ("abc", None, -5, 0, [30], 10 ** 400,
+                    Decimal("120"), Fraction(120, 1)):
+            broken = copy.deepcopy(self.manifest)
+            broken["thresholds"]["quick_timeout_sec"] = bad
+            with self.subTest(quick_timeout_sec=bad):
+                with self.assertRaises(ValueError):
+                    discovery.plan(broken, DUMMY, effort="min")
+        broken = copy.deepcopy(self.manifest)
+        del broken["thresholds"]["quick_timeout_sec"]
+        with self.assertRaises(ValueError):
+            discovery.plan(broken, DUMMY, effort="min")
+
     def test_full_plan_timeout_follows_env_var(self):
         with mock.patch.dict(
                 os.environ, {"CODE_REVIEW_TIMEOUT_SEC": "1800"}):

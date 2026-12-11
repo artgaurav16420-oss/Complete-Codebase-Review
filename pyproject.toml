@@ -3,11 +3,13 @@
 # executes while holding contents/id-token/attestations write, so a release of
 # the backend made after this file was written must not run there. 83.0.0 is
 # the first setuptools carrying the fix for CVE-2026-59890 and it requires
-# Python >=3.10; the 3.9 floor keeps the last release that still runs there.
-# tests/test_repo_gates.py asserts the >=3.10 pin never drops below that floor.
+# Python >=3.10; the 3.9 floor keeps 82.0.1, the last release that still
+# runs there (82.0.1 admits Python >=3.9, 83.0.0 does not).
+# tests/test_repo_gates.py asserts the >=3.10 pin never drops below that floor
+# and the <3.10 pin stays on the last 3.9-admitting line.
 requires = [
     "setuptools==84.2.1; python_version >= '3.10'",
-    "setuptools==78.1.1; python_version < '3.10'",
+    "setuptools==82.0.1; python_version < '3.10'",
 ]
 build-backend = "setuptools.build_meta"
 
@@ -37,10 +39,13 @@ classifiers = [
 # pip ecosystem only parses manifests, so a version string in a shell command is
 # invisible to it. CI and release both install these groups by name
 # (`python -m pip install '.[test]'` / `'.[build]'`).
-# coverage 7.14 requires Python 3.10; the 3.9 leg takes the last release that
-# still supports it, so the pin is scoped by interpreter.
+# coverage 7.17 requires Python 3.11 and 7.16.2 is the last release that
+# supports 3.10, so the pin is scoped by interpreter: 3.11+ takes the
+# latest, 3.10 takes 7.16.2, and the 3.9 leg takes the last release that
+# still supports it.
 test = [
-    "coverage==7.14.1; python_version >= '3.10'",
+    "coverage==7.18.0; python_version >= '3.11'",
+    "coverage==7.16.2; python_version >= '3.10' and python_version < '3.11'",
     "coverage==7.10.7; python_version < '3.10'",
 ]
 build = [

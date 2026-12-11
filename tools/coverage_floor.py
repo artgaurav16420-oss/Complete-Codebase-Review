@@ -22,6 +22,16 @@ def _skipped(path):
 
 
 def check(report, floor=DEFAULT_FLOOR):
+    """Return ``(path, percent)`` for each checked module below ``floor``.
+
+    ``report`` is a parsed ``coverage json`` dict. Entries under
+    ``tests/`` or ``tools/`` and ``__main__.py`` are skipped. The list is
+    empty when every checked module meets the floor. A missing or
+    invalid ``percent_covered`` counts as 0.0, and the two sentinel
+    failures ``("<empty report>", 0.0)`` (no files at all) and
+    ``("<no files checked>", 0.0)`` (every entry skipped) keep an empty
+    or fully excluded report from passing the gate vacuously.
+    """
     files = report.get("files") or {}
     if not files:
         return [("<empty report>", 0.0)]
@@ -91,6 +101,15 @@ def _parse_floor(value):
 
 
 def main(argv):
+    """CLI entry point; returns the process exit code.
+
+    Reads the coverage JSON report at ``argv[1]`` (default
+    ``coverage.json``) with the per-file floor from ``argv[2]`` (default
+    80). Prints one ``[FAIL]`` line per module below the floor. Returns
+    0 when every checked module meets the floor, and 1 on any failure
+    below it, an invalid floor, or a report that cannot be read or is
+    not coverage JSON.
+    """
     path = argv[1] if len(argv) > 1 else "coverage.json"
     if len(argv) > 2:
         floor = _parse_floor(argv[2])

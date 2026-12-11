@@ -362,12 +362,20 @@ def find_result(out_dir, agent_id):
 
 
 def write_prompts(manifest, plan, out_dir, skill_dir=""):
-    """Write one prompt file per planned agent. Returns the paths."""
+    """Write one prompt file per planned agent. Returns the paths.
+
+    Raises:
+        ValueError: When ``plan`` names an agent the manifest lacks.
+    """
     cache = Path(out_dir)
     cache.mkdir(parents=True, exist_ok=True)
     written = []
     for agent_id in plan["agents"]:
-        agent = next(a for a in manifest["agents"] if a["id"] == agent_id)
+        agent = next(
+            (a for a in manifest["agents"] if a["id"] == agent_id), None
+        )
+        if agent is None:
+            raise ValueError("unknown agent id: " + str(agent_id))
         path = prompt_path(cache, agent_id)
         write_text(
             path,

@@ -111,6 +111,17 @@ class TestPrompt(unittest.TestCase):
                 ["phase_architecture.prompt.md", "phase_security.prompt.md"],
             )
 
+    def test_write_prompts_unknown_agent_names_it(self):
+        # A plan naming an id the manifest lacks used to surface a bare
+        # StopIteration from next() with no agent named.
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = {"agents": ["nope"], "target": "/tmp/x"}
+            with self.assertRaises(ValueError) as ctx:
+                providers.write_prompts(
+                    self.manifest, plan, tmp, skill_dir="/skills/ccr"
+                )
+            self.assertIn("nope", str(ctx.exception))
+
 
 class TestLoadResults(unittest.TestCase):
     """Result ingestion and validation."""
