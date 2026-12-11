@@ -520,6 +520,18 @@ class TestPlan(unittest.TestCase):
         with self.assertRaises(ValueError):
             discovery.plan(broken, DUMMY, effort="min")
 
+    def test_quick_plan_huge_float_timeout_agrees_with_validation(self):
+        # A finite float such as 1e308 converts to an int of ~309 digits.
+        # Both layers judge the value as loaded: manifest validation
+        # accepts it (finite, whole, positive) and the plan returns the
+        # same integer, instead of the converted int overflowing a
+        # finiteness check that only huge int-typed values can trip.
+        broken = copy.deepcopy(self.manifest)
+        broken["thresholds"]["quick_timeout_sec"] = 1e308
+        manifest_mod.validate(broken)
+        plan = discovery.plan(broken, DUMMY, effort="min")
+        self.assertEqual(plan["timeout_sec"], int(1e308))
+
     def test_full_plan_timeout_follows_env_var(self):
         with mock.patch.dict(
                 os.environ, {"CODE_REVIEW_TIMEOUT_SEC": "1800"}):

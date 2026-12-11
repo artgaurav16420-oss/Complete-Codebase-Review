@@ -245,8 +245,17 @@ class TestTestSubprocessTimeouts(unittest.TestCase):
                 elif (
                         (is_module_call and func.attr == "run")
                         or (isinstance(func, ast.Name) and func.id in runs)):
-                    keywords = {keyword.arg for keyword in node.keywords}
-                    if "timeout" not in keywords:
+                    timeout_kw = next(
+                        (keyword for keyword in node.keywords
+                         if keyword.arg == "timeout"),
+                        None,
+                    )
+                    # timeout=None waits forever, which is exactly what
+                    # this guard exists to forbid, so a literal None
+                    # counts as no timeout at all.
+                    if timeout_kw is None or (
+                            isinstance(timeout_kw.value, ast.Constant)
+                            and timeout_kw.value.value is None):
                         missing.append(
                             "%s:%d" % (
                                 path.relative_to(ROOT), node.lineno)
